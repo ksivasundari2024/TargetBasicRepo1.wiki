@@ -1,0 +1,6 @@
+cigna/Capgemini-test-repo1-DELETE::zilvertonz/TEST-55-Capgemini-test-repo1-DELETE::digitalapps
+cigna/Capgemini-test-repo2-DELETE::zilvertonz/TEST-55-Capgemini-test-repo2-DELETE::digitalapps
+cigna/TEST-capgemini-migration-utilities-DELETE::zilvertonz/TEST22-capgemini-migration-utilities-DELETE::test1,test2
+cigna/Capgemini-test-repo1-DELETE::zilvertonz/TEST-66-Capgemini-test-repo1-DELETE::digitalapps
+cigna/Capgemini-test-repo2-DELETE::zilvertonz/TEST-66-Capgemini-test-repo2-DELETE::digitalapps
+cigna/TEST-capgemini-migration-utilities-DELETE::zilvertonz/TEST33-capgemini-migration-utilities-DELETE::test1,test2
