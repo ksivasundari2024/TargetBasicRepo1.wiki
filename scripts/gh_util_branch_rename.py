@@ -1,164 +1,205 @@
 import os
 import datetime
-from github import Github
-from github import Auth
 import argparse
 import logging
-from github.GithubException import GithubException
 import requests
+from github import Github
+from github import GithubException
+
+# repository input file delimiter 
+INPUT_FILE_DELIMITER = ";"  
+
+# GitHub API base URL 
+GITHUB_BASE_API_URL = "https://api.github.com"
 
 # Get source & target repositiroes from comma separated file , 
-# <1 source repo> , <2 target repo> , <topic anme>   
+# <1 repo> DELIMITOR <2 repo> , <topic anme>   
 def load_repositories_from_file(repo_file_path):
-    repos = []  # List to store repo details as strings
+    repos = []
     try:
-        with open(repo_file_path, "r") as file:
-            for line_number, line in enumerate(file, start=1):
-                line = line.strip()  # Remove leading/trailing whitespaces
-                if not line:
-                    continue  # Skip empty lines
-                
-                # Store the source repo (assuming each line contains only the source repo)
-                source_repo = line.strip()  # Just take the full line as the repo name
-                
-                repos.append(source_repo)
-                print(f"Loaded source repo: {source_repo}")  # For debugging, remove after confirming
+        with open(repo_file_path, "r", encoding='utf-8-sig') as file:
+            for line in file:
+                repo_detail, rename_branch_detail, default_branch = line.strip().split(INPUT_FILE_DELIMITER)
+                repos.append((repo_detail, rename_branch_detail, default_branch))
     except Exception as e:
-        log_and_print(f"Error loading repositories from file: {e}")
-    
+        log_and_print(f"...Error reading the file {repo_file_path}: {e}", "error")
     return repos
 
 #  write to log file & same time print in console 
 def log_and_print(message, log_level='info'):
     RED = '\033[31m'
     GREEN = '\033[32m'
+    ORANGE = '\033[38;5;214m' 
     RESET = '\033[0m'
     # Get the current datetime with seconds
     log_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M%S')
     # Log the message to the file based on the log level
     if log_level == 'error':
-        # logging.error(f": {message}")
+        logging.error(f": {message}")
         print(f"{RED}{log_datetime}: {message} {RESET}") # Print the message to the console with the formatted datetime & color 
     elif log_level == 'success':
-        # logging.info(f":{message}")  
+        logging.info(f":{message}")  
         print(f"{GREEN}{log_datetime}: {message} {RESET}") # Print the message to the console with the formatted datetime & color
+    elif log_level == 'warning':
+        logging.warning(f":{message}")  
+        print(f"{ORANGE}{log_datetime}: {message} {RESET}") # Print the message to the console with the formatted datetime & color
     else:
-        # logging.info(f": {message}")
-        print(f"{log_datetime}: {message}") # Print the message to the console with the formatted datetime
+        logging.info(f": {message}")
+        print(f"{log_datetime}: {message}") # Print the message to the console with formatted datetime
 
-# Rename a branch in multiple GitHub repositories.
-from github import Github, GithubException
-
-def rename_branch_in_repos(g_target, repo_string, old_branch_name, new_branch_name):
-    try:
-        # Extract the organization and repository name from the input string
-        org_name, repo_name = repo_string.split('/')
-        log_and_print(f"Processing organization name: {org_name} --- repository: {repo_name}")
-        # Get the repository object from GitHub
-        repo = g_target.get_organization(org_name).get_repo(repo_name)
- 
-
-        # Check if the old branch exists
-        branches = [branch.name for branch in repo.get_branches()]
-        
-        if old_branch_name not in branches:
-            log_and_print(f"Branch '{old_branch_name}' does not exist in {repo_name}.","error")
-        else:
-            # Get the reference (commit) of the old branch
-            old_branch_ref = repo.get_git_ref(f"heads/{old_branch_name}")
-
-            # Create a new branch with the new name pointing to the same commit as the old branch
-            repo.create_git_ref(ref=f"refs/heads/{new_branch_name}", sha=old_branch_ref.object.sha)
-            log_and_print(f"Branch '{old_branch_name}' has been renamed to '{new_branch_name}' in {repo_name}")
-
-            # Optional: Delete the old branch (be careful with this)
-            # repo.get_git_ref(f"heads/{old_branch_name}").delete()
-            # log_and_print(f"Branch '{old_branch_name}' has been deleted in {repo_name}.")
-
-    except GithubException as e:
-        log_and_print(f"An error occurred with repository {repo_name}: {e}","error")
-
-# Rename a GitHub branch using the GitHub API with explicit certificate validation.
-def rename_github_branch_with_cert_validation( repo_name, old_branch_name, new_branch_name, token, cert_path):
-    api_url = f"https://api.github.com/repos/{repo_name}/branches/{old_branch_name}/rename"
+# Rename GitHub branch with certificate validation
+def rename_github_branch_with_cert_validation(repo_name, old_branch_name, new_branch_name, token, cert_path):
+    api_url = f"{GITHUB_BASE_API_URL}/repos/{repo_name}/branches/{old_branch_name}/rename"
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
     }
-    payload = {
-        "new_name": new_branch_name
-    }
+    payload = {"new_name": new_branch_name}
     
     try:
-        response = requests.post(api_url, headers=headers, json=payload, verify=cert_path)
-        log_and_print(f" ------ response ==={response }")
-        if response.status_code == 200:
-            log_and_print(f"Branch renamed successfully: {old_branch_name} -> {new_branch_name}","success")
-        else:
-            log_and_print(f"Failed to rename branch: {response.status_code}","error")
-            log_and_print(response.json())
-    except requests.exceptions.SSLError as e:
-        log_and_print(f"SSL certificate validation failed: {e}","error")
-    except Exception as e:
-        log_and_print(f"An error occurred: {e}","error")
+        response = requests.get(f"{GITHUB_BASE_API_URL}/repos/{repo_name}/branches", headers=headers, verify=cert_path)
+        response.raise_for_status()
+        
+        branches = [branch['name'] for branch in response.json()]
 
+        # Check if both source and target branches exist, log error and skip
+        if old_branch_name in branches and new_branch_name in branches:
+            log_and_print(f"ERROR: Both '{old_branch_name}' and '{new_branch_name}' branches exist in {repo_name}. Skipping rename.", "error")
+            return
+
+        # If old branch exists, rename it
+        if old_branch_name in branches:
+            response = requests.post(api_url, headers=headers, json=payload, verify=cert_path)
+            log_and_print(f"...{response}")
+            
+            if response.status_code in [200, 201]:
+                log_and_print(f"...Successfully branch renamed : {old_branch_name} -> {new_branch_name}", "success")
+            else:
+                log_and_print(f"ERROR: Failed to rename branch: {response.status_code}", "error")
+                log_and_print(response.json())
+        else:
+            log_and_print(f"WARNING: Source branch '{old_branch_name}' does not exist in {repo_name}. Skipping rename.", "warning")
+
+    except requests.exceptions.SSLError as e:
+        log_and_print(f"ERROR: SSL certificate validation failed: {e}", "error")
+    except Exception as e:
+        log_and_print(f"ERROR: An error occurred: {e}", "error")
+
+# Setting the default branch
+def set_default_branch(repo_name, default_branch, token, cert_path):
+    api_url = f"{GITHUB_BASE_API_URL}/repos/{repo_name}/branches"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+    }
+
+    try:
+        # First, check if the default branch exists
+        response = requests.get(api_url, headers=headers, verify=cert_path)
+        response.raise_for_status()
+
+        branches = [branch['name'] for branch in response.json()]
+        
+        # Check if the default branch exists in the repository
+        if default_branch not in branches:
+            log_and_print(f"WARNING: The default branch '{default_branch}' does not exist in the repository '{repo_name}'. Skipping default branch update.", "warning")
+            return
+
+        # If the branch exists, proceed to set it as the default branch
+        repo_api_url = f"{GITHUB_BASE_API_URL}/repos/{repo_name}"
+        payload = {"default_branch": default_branch}
+        
+        # Update the default branch
+        response = requests.patch(repo_api_url, headers=headers, json=payload, verify=cert_path)
+        
+        if response.status_code == 200:
+            log_and_print(f"Successfully set '{default_branch}' as the default branch for '{repo_name}'", "success")
+        else:
+            log_and_print(f"Failed to set default branch: {response.status_code}", "error")
+            log_and_print(response.json())
+    
+    except requests.exceptions.SSLError as e:
+        log_and_print(f"SSL certificate validation failed: {e}", "error")
+    except Exception as e:
+        log_and_print(f"An error occurred while setting the default branch: {e}", "error")
 
 
 def main():
     # Setup argument parser for command-line flags
     parser = argparse.ArgumentParser(description=f"...Process POST migration validation for repositories...")
-    parser.add_argument('-r', '--repo_file',type=str,required=True,help="Path to the CSV file containing list of repositories")
-    
+    parser.add_argument('-r', '--repo_file', type=str, required=True, help="Path to the CSV file containing list of repositories")
+    parser.add_argument('-o', '--output_folder', type=str, default='./output', help="Path to the folder where the migration summary will be saved (default: './output').")
     args = parser.parse_args()
+
+    # Get the migration CSV filename from the argument
+    list_repos_file_path = args.repo_file
+    output_log_folder = args.output_folder
 
     # Get the current date and time, and format it
     current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
 
-    GITHUB_BASE_API_URL = "https://api.github.com"
     # GitHub connection for target repository
     ZILVERTON_GITHUB_TOKEN = os.getenv('ZILVERTON_GITHUB_TOKEN')
-    ZILVERTON_CERT_PATH = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
+    ZILVERTON_CERT_PATH = os.getenv('ZILVERTON_CERT_PATH')
     if not ZILVERTON_GITHUB_TOKEN:
         raise ValueError("ZILVERTON_GITHUB_TOKEN environment variable not set.")
-    g_target = Github(base_url=GITHUB_BASE_API_URL, auth=Auth.Token(ZILVERTON_GITHUB_TOKEN), verify=ZILVERTON_CERT_PATH)
 
+    # Get the input path of the filename from the argument
+    list_repos_file_path = args.repo_file
 
-    # Get the input path of the filename from the argument - Input file containing repo names
-    list_repos_file_path = args.repo_file 
-    
     # Extract the base filename without the extension
     base_filename = os.path.splitext(os.path.basename(list_repos_file_path))[0]
+
     # migration summary details file 
-    migration_summary_file_path = f"./output/RENAME_STATUS_{base_filename}_{current_datetime}.csv"
+    branchUtil_summary_filePath = f"./{output_log_folder}/RENAME_STATUS_{base_filename}_{current_datetime}.csv"
+
     # Log file name 
-    migration_log_file = f"./output/LOG_{base_filename}_{current_datetime}.log"
+    migration_log_file = f"{output_log_folder}/LOG_{base_filename}_{current_datetime}.log"
+    
+    # Extract the directory part of the path
+    log_directory = os.path.dirname(migration_log_file)
+    
+    # Check if the directory exists, and if not, create it
+    if not os.path.exists(log_directory):
+        os.makedirs(log_directory)
+
     # Set up the logger
-    logging.basicConfig(filename=f"{migration_log_file}",level=logging.INFO,format='%(asctime)s - %(levelname)s - %(message)s')
-    log_and_print(f" Input details file path = {list_repos_file_path}")
+    logging.basicConfig(filename=f"{migration_log_file}", level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+    log_and_print(f"... Input details file path = {list_repos_file_path}")
 
     repos_input_details = load_repositories_from_file(list_repos_file_path)
-
-    # Specify the old and new branch names
-    old_branch_name = 'master'
-    new_branch_name = 'main'
+    # log_and_print(f" --- Input details  = {repos_input_details}")
 
     if not repos_input_details:
-        log_and_print(f"No repositories found in the file {list_repos_file_path}.","error")
+        log_and_print(f"...No repositories found in the file {list_repos_file_path}...", "error")
     else:
-        log_and_print(f"...Renaming the Branch '{old_branch_name}' to '{new_branch_name}' Start...")
-        for index, repo_detail in enumerate(repos_input_details, start=1):  
+        for index, (repo_detail, branch_mapping, default_branch) in enumerate(repos_input_details, start=1):
             try:
-                log_and_print(f"{index}... Renaming the branch at Repo : '{repo_detail}' ")
-                # rename_branch_in_repos(g_target, repo_detail, old_branch_name, new_branch_name)
-                # Optionally, API method 
-                rename_github_branch_with_cert_validation(repo_detail, old_branch_name, new_branch_name, ZILVERTON_GITHUB_TOKEN, ZILVERTON_CERT_PATH)
-                log_and_print(f"{index}... Completed Renaming the branch at Repo : '{repo_detail}' ")
-            except Exception as e:
-                log_and_print(f"{index}... Failed to rename branch at Repo : '{repo_detail}' due to error: {str(e)}")
+                log_and_print(f"{index}...Renaming branches at Repo : '{repo_detail}' ; branch_mapping:{branch_mapping}  ")
 
-    log_and_print("*** Migration Process Completed... Review Status & log file... ***")
+                # Split branch_mapping into multiple mappings (master=main, dev2=develop)
+                branch_mappings = branch_mapping.split(",")
+                
+                for mapping in branch_mappings:
+                    old_branch, new_branch = mapping.split("=")
+                    log_and_print(f"...Renaming the Branch '{old_branch}' to '{new_branch}' Start...")
+                    
+                    # Rename the branch using GitHub API
+                    rename_github_branch_with_cert_validation(repo_detail, old_branch, new_branch, ZILVERTON_GITHUB_TOKEN, ZILVERTON_CERT_PATH)
+                    log_and_print(f"...Completed Renaming the Branch '{old_branch}' to '{new_branch}' at Repo : '{repo_detail}'")
+
+            except Exception as e:
+                log_and_print(f"{index}...Failed to rename branch at Repo : '{repo_detail}' due to error: {str(e)}")
+            
+            try:
+                log_and_print(f"{index}...Setting default branch '{default_branch}' at Repo : '{repo_detail}' ")
+                # You can add the logic to set the default branch here
+                set_default_branch(repo_detail, default_branch, ZILVERTON_GITHUB_TOKEN, ZILVERTON_CERT_PATH)
+
+            except Exception as e:
+                log_and_print(f"{index}...Failed to set default branch at Repo : '{repo_detail}' due to error: {str(e)}")
+
+    log_and_print("********* Branch Utitily Process Completed... Review Status & log file for further actions... *********")
 
 if __name__ == '__main__':
     main()
-
-    
