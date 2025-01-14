@@ -38,7 +38,7 @@ jobs:
         echo "Checking for required keys..."
         $requiredKeys = @("String", "Number", "ArrayOfNumber", "ArrayOfString")
         foreach ($key in $requiredKeys) {
-          $jqResult = jq -e ". | has(`"$key`")" config/j_config.json 2>$null
+          $jqResult = jq -e ". | has('$key')" config/j_config.json 2>$null
           if ($LASTEXITCODE -ne 0) {
             echo "Error: Missing required key '$key' in config/j_config.json."
             exit 1
@@ -56,21 +56,21 @@ jobs:
         $numberValue = jq -r '.Number' config/j_config.json
         $arrayOfNumber = jq -c '.ArrayOfNumber' config/j_config.json
         $arrayOfString = jq -c '.ArrayOfString' config/j_config.json
-    
+
         # Validate values
         if ([string]::IsNullOrEmpty($stringValue)) {
           echo "Error: 'String' value is empty."
           exit 1
         }
-    
+
         if ($numberValue -notmatch '^\d+$') {
           echo "Error: 'Number' value is not a valid integer."
           exit 1
         }
-    
+
         # Validate ArrayOfNumber
         $isValidArrayOfNumber = $true
-        $arrayOfNumber | ConvertFrom-Json | ForEach-Object {
+        ($arrayOfNumber | ConvertFrom-Json) | ForEach-Object {
           if ($_ -notmatch '^\d+$') {
             $isValidArrayOfNumber = $false
           }
@@ -79,10 +79,10 @@ jobs:
           echo "Error: 'ArrayOfNumber' contains invalid values."
           exit 1
         }
-    
+
         # Validate ArrayOfString
         $isValidArrayOfString = $true
-        $arrayOfString | ConvertFrom-Json | ForEach-Object {
+        ($arrayOfString | ConvertFrom-Json) | ForEach-Object {
           if ($_ -notmatch '^.+$') {
             $isValidArrayOfString = $false
           }
@@ -91,7 +91,7 @@ jobs:
           echo "Error: 'ArrayOfString' contains invalid values."
           exit 1
         }
-    
+
         # Print validated values
         echo "Validated Values:"
         echo "String: $stringValue"
