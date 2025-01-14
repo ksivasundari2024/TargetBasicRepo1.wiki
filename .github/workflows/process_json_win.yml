@@ -38,7 +38,8 @@ jobs:
         echo "Checking for required keys..."
         $requiredKeys = @("String", "Number", "ArrayOfNumber", "ArrayOfString")
         foreach ($key in $requiredKeys) {
-          if (-not (jq -e "has(\"$key\")" config/j_config.json)) {
+          $exists = jq -e ". | has(\"$key\")" config/j_config.json > $null
+          if (-not $exists) {
             echo "Error: Missing required key '$key' in config/j_config.json."
             exit 1
           }
