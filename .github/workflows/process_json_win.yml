@@ -38,8 +38,9 @@ jobs:
         echo "Checking for required keys..."
         $requiredKeys = @("String", "Number", "ArrayOfNumber", "ArrayOfString")
         foreach ($key in $requiredKeys) {
-          $exists = jq -e ". | has(\"$key\")" config/j_config.json > $null
-          if (-not $exists) {
+          # Use single quotes around jq expressions for proper escaping in PowerShell
+          jqResult = jq -e ". | has(`"$key`")" config/j_config.json
+          if ($LASTEXITCODE -ne 0) {
             echo "Error: Missing required key '$key' in config/j_config.json."
             exit 1
           }
