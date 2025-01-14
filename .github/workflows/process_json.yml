@@ -1,0 +1,44 @@
+name: Process JSON 
+
+on:
+  workflow_dispatch:
+
+jobs:
+  process-json:
+    runs-on: ubuntu-latest
+
+    steps:
+    # Step 1: Checkout the repository
+    - name: Checkout code
+      uses: actions/checkout@v3
+
+    # Step 2: Set up Python environment
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.x'
+
+    # Step 3: Parse JSON and set values as environment variables
+    - name: Process JSON configuration
+      id: process_json
+      run: |
+        echo "Parsing JSON configuration..."
+        STRING=$(jq -r '.String' config.json)
+        NUMBER=$(jq -r '.Number' config.json)
+        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config.json)
+        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config.json)
+
+        # Export values to the environment
+        echo "STRING=$STRING" >> $GITHUB_ENV
+        echo "NUMBER=$NUMBER" >> $GITHUB_ENV
+        echo "ARRAY_OF_NUMBER=$ARRAY_OF_NUMBER" >> $GITHUB_ENV
+        echo "ARRAY_OF_STRING=$ARRAY_OF_STRING" >> $GITHUB_ENV
+
+    # Step 4: Pass values to Python script
+    - name: Execute Python script
+      run: |
+        python process_config.py \
+          --string "$STRING" \
+          --number "$NUMBER" \
+          --array_of_number "$ARRAY_OF_NUMBER" \
+          --array_of_string "$ARRAY_OF_STRING"
