@@ -38,7 +38,7 @@ jobs:
         echo "Checking for required keys..."
         $requiredKeys = @("String", "Number", "ArrayOfNumber", "ArrayOfString")
         foreach ($key in $requiredKeys) {
-          $jqResult = jq -e ". | has('$key')" config/j_config.json 2>$null
+          $jqResult = jq -e ". | has($key)" config/j_config.json 2>$null
           if ($LASTEXITCODE -ne 0) {
             echo "Error: Missing required key '$key' in config/j_config.json."
             exit 1
