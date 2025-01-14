@@ -23,10 +23,10 @@ jobs:
       id: process_json
       run: |
         echo "Parsing JSON configuration..."
-        STRING=$(jq -r '.String' config.json)
-        NUMBER=$(jq -r '.Number' config.json)
-        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config.json)
-        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config.json)
+        STRING=$(jq -r '.String' config/j_config.json)
+        NUMBER=$(jq -r '.Number' config/j_config.json)
+        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config/j_config.json)
+        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config/j_config.json)
 
         # Export values to the environment
         echo "STRING=$STRING" >> $GITHUB_ENV
@@ -37,7 +37,7 @@ jobs:
     # Step 4: Pass values to Python script
     - name: Execute Python script
       run: |
-        python process_config.py \
+        python config/process_config.py \
           --string "$STRING" \
           --number "$NUMBER" \
           --array_of_number "$ARRAY_OF_NUMBER" \
