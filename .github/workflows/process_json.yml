@@ -1,10 +1,12 @@
-name: Process JSON 
+name: Validate and Print JSON Values
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
-  process-json:
+  validate-and-print-json:
     runs-on: ubuntu-latest
 
     steps:
@@ -12,33 +14,81 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v3
 
-    # Step 2: Set up Python environment
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.x'
+    # Step 2: Install jq
+    - name: Install jq
+      run: sudo apt-get install jq -y
 
-    # Step 3: Parse JSON and set values as environment variables
-    - name: Process JSON configuration
-      id: process_json
+    # Step 3: Validate JSON format
+    - name: Validate JSON format
+      id: validate_format
       run: |
-        echo "Parsing JSON configuration..."
-        STRING=$(jq -r '.String' config/j_config.json)
-        NUMBER=$(jq -r '.Number' config/j_config.json)
-        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config/j_config.json)
-        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config/j_config.json)
+        if ! jq empty config.json; then
+          echo "Error: config.json is not a valid JSON file."
+          exit 1
+        fi
+      shell: bash
 
-        # Export values to the environment
-        echo "STRING=$STRING" >> $GITHUB_ENV
-        echo "NUMBER=$NUMBER" >> $GITHUB_ENV
-        echo "ARRAY_OF_NUMBER=$ARRAY_OF_NUMBER" >> $GITHUB_ENV
-        echo "ARRAY_OF_STRING=$ARRAY_OF_STRING" >> $GITHUB_ENV
-
-    # Step 4: Pass values to Python script
-    - name: Execute Python script
+    # Step 4: Validate required keys
+    - name: Validate required keys
+      id: validate_keys
       run: |
-        python config/process_config.py \
-          --string "$STRING" \
-          --number "$NUMBER" \
+        REQUIRED_KEYS=("String" "Number" "ArrayOfNumber" "ArrayOfString")
+        for key in "${REQUIRED_KEYS[@]}"; do
+          if ! jq -e "has(\"$key\")" config.json > /dev/null; then
+            echo "Error: Missing required key '$key' in config.json."
+            exit 1
+          fi
+        done
+      shell: bash
+
+    # Step 5: Validate and Print Key Values
+    - name: Validate and Print Key Values
+      id: validate_values
+      run: |
+        STRING_VALUE=$(jq -r '.String' config.json)
+        NUMBER_VALUE=$(jq -r '.Number' config.json)
+        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config.json)
+        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config.json)
+
+        # Validate values
+        if [ -z "$STRING_VALUE" ]; then
+          echo "Error: 'String' value is empty."
+          exit 1
+        fi
+
+        if ! [[ "$NUMBER_VALUE" =~ ^[0-9]+$ ]]; then
+          echo "Error: 'Number' value is not a valid integer."
+          exit 1
+        fi
+
+        if ! echo "$ARRAY_OF_NUMBER" | jq -e '.[] | tonumber' > /dev/null; then
+          echo "Error: 'ArrayOfNumber' contains invalid values."
+          exit 1
+        fi
+
+        if ! echo "$ARRAY_OF_STRING" | jq -e '.[] | strings' > /dev/null; then
+          echo "Error: 'ArrayOfString' contains invalid values."
+          exit 1
+        fi
+
+        # Print values
+        echo "Validated Values:"
+        echo "String: $STRING_VALUE"
+        echo "Number: $NUMBER_VALUE"
+        echo "ArrayOfNumber: $ARRAY_OF_NUMBER"
+        echo "ArrayOfString: $ARRAY_OF_STRING"
+      shell: bash
+
+    # Step 6: Pass Values to Python Script
+    - name: Execute Python Script
+      run: |
+        STRING_VALUE=$(jq -r '.String' config.json)
+        NUMBER_VALUE=$(jq -r '.Number' config.json)
+        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config.json)
+        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config.json)
+
+        python process_config.py \
+          --string "$STRING_VALUE" \
+          --number "$NUMBER_VALUE" \
           --array_of_number "$ARRAY_OF_NUMBER" \
           --array_of_string "$ARRAY_OF_STRING"
