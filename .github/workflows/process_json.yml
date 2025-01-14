@@ -1,4 +1,4 @@
-name: Validate and Print JSON Values
+name: Process JSON 
 
 on:
   push:
