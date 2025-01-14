@@ -1,4 +1,4 @@
-name: Process JSON 
+name: Process JSON
 
 on:
   workflow_dispatch:
@@ -33,7 +33,7 @@ jobs:
         REQUIRED_KEYS=("String" "Number" "ArrayOfNumber" "ArrayOfString")
         for key in "${REQUIRED_KEYS[@]}"; do
           if ! jq -e "has(\"$key\")" config/j_config.json > /dev/null; then
-            echo "Error: Missing required key '$key' in config.json."
+            echo "Error: Missing required key '$key' in config/j_config.json."
             exit 1
           fi
         done
@@ -43,10 +43,10 @@ jobs:
     - name: Validate and Print Key Values
       id: validate_values
       run: |
-        STRING_VALUE=$(jq -r '.String' config.json)
-        NUMBER_VALUE=$(jq -r '.Number' config.json)
-        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config.json)
-        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config.json)
+        STRING_VALUE=$(jq -r '.String' config/j_config.json)
+        NUMBER_VALUE=$(jq -r '.Number' config/j_config.json)
+        ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config/j_config.json)
+        ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config/j_config.json)
 
         # Validate values
         if [ -z "$STRING_VALUE" ]; then
