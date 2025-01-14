@@ -56,28 +56,42 @@ jobs:
         $numberValue = jq -r '.Number' config/j_config.json
         $arrayOfNumber = jq -c '.ArrayOfNumber' config/j_config.json
         $arrayOfString = jq -c '.ArrayOfString' config/j_config.json
-
+    
         # Validate values
         if ([string]::IsNullOrEmpty($stringValue)) {
           echo "Error: 'String' value is empty."
           exit 1
         }
-
+    
         if ($numberValue -notmatch '^\d+$') {
           echo "Error: 'Number' value is not a valid integer."
           exit 1
         }
-
-        if (-not (jq -e '.[] | tonumber' <<< $arrayOfNumber)) {
+    
+        # Validate ArrayOfNumber
+        $isValidArrayOfNumber = $true
+        $arrayOfNumber | ConvertFrom-Json | ForEach-Object {
+          if ($_ -notmatch '^\d+$') {
+            $isValidArrayOfNumber = $false
+          }
+        }
+        if (-not $isValidArrayOfNumber) {
           echo "Error: 'ArrayOfNumber' contains invalid values."
           exit 1
         }
-
-        if (-not (jq -e '.[] | strings' <<< $arrayOfString)) {
+    
+        # Validate ArrayOfString
+        $isValidArrayOfString = $true
+        $arrayOfString | ConvertFrom-Json | ForEach-Object {
+          if ($_ -notmatch '^.+$') {
+            $isValidArrayOfString = $false
+          }
+        }
+        if (-not $isValidArrayOfString) {
           echo "Error: 'ArrayOfString' contains invalid values."
           exit 1
         }
-
+    
         # Print validated values
         echo "Validated Values:"
         echo "String: $stringValue"
