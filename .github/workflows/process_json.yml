@@ -85,7 +85,7 @@ jobs:
         ARRAY_OF_NUMBER=$(jq -c '.ArrayOfNumber' config/j_config.json)
         ARRAY_OF_STRING=$(jq -c '.ArrayOfString' config/j_config.json)
 
-        python process_config.py \
+        python config/process_config.py \
           --string "$STRING_VALUE" \
           --number "$NUMBER_VALUE" \
           --array_of_number "$ARRAY_OF_NUMBER" \
