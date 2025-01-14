@@ -4,12 +4,12 @@ from requests.adapters import HTTPAdapter
 from requests.sessions import Session
 
 # Configuration
-GHES_CERT_PATH = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
-GHEC_CERT_PATH = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
+GHES_CERT_PATH = "C:/00_Projects/CERTs/sourceRootCA.crt"
+GHEC_CERT_PATH = "C:/00_Projects/CERTs/targetRootCA.crt"
 GHES_URL = "https://api.github.com"
 GHEC_URL = "https://api.github.com"
-GHES_TOKEN = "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"
-GHEC_TOKEN = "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"
+GHES_TOKEN = ""
+GHEC_TOKEN = ""
 
 # Mapping of source to target repositories
 REPO_MAPPING = {
