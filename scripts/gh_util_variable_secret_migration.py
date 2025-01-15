@@ -5,16 +5,16 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
 
 # Configuration
-CERT_PATH_GHES = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
-CERT_PATH_GHEC = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
+CERT_PATH_GHES = ""
+CERT_PATH_GHEC = ""
 GHES_URL = "https://api.github.com"
 GHEC_URL = "https://api.github.com"
-GHES_TOKEN = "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"
-GHEC_TOKEN = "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"
+GHES_TOKEN = ""
+GHEC_TOKEN = ""
 
 # Mapping of source (GHES) to target (GHEC) repositories
 REPO_MAPPING = {
-    "zilvertonz/usmg-capgemini-migration-utilities": "zilvertonz/TEST-capgemini-migration-DELETE",
+    "target/usmg-capgemini-migration-utilities": "target/TEST-capgemini-migration-DELETE",
     # Add more mappings as needed
 }
 

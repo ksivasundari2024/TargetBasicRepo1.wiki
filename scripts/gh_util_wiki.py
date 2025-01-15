@@ -126,7 +126,7 @@ def main():
 
 if __name__ == "__main__":
         ### Source GH Base GitHub URL
-    GH_SOURCE_BASE_URL = "https://github.sys.cigna.com/"
+    GH_SOURCE_BASE_URL = "https://github.sys.source.com/"
     GH_SOURCE_BASE_API_URL = f"{GH_SOURCE_BASE_URL}/api/v3"
     ### Target GH Base GitHub URL
     GH_TARGET_BASE_API_URL = "https://api.github.com"

@@ -96,8 +96,6 @@ def main():
     # Retrieve certificate path from the specified environment variables
     SOURCE_CERT_PATH = args.source_cert_path
     TARGET_CERT_PATH = args.target_cert_path
-    SOURCE_CERT_PATH = "C:/00_Projects/CERTs/CignaA1RootCA.crt"
-    TARGET_CERT_PATH = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
     # Initialize PyGitHub clients
     if not SOURCE_CERT_PATH:
         raise ValueError("SOURCE_CERT_PATH environment variable not set.")
@@ -122,11 +120,11 @@ def main():
 
 
 if __name__ == "__main__":
-    GITHUB_SOURCE_BASE_API_URL = "https://github.sys.cigna.com/api/v3"
+    GITHUB_SOURCE_BASE_API_URL = "https://github.sys.source.com/api/v3"
     GITHUB_TARGET_BASE_API_URL = "https://api.github.com"
     # Hardcoded organization names
-    SOURCE_ORG = "cigna"
-    TARGET_ORG = "zilvertonz"
+    SOURCE_ORG = "source"
+    TARGET_ORG = "target"
 
     # repository input file delimiter 
     INPUT_FILE_DELIMITER = ","

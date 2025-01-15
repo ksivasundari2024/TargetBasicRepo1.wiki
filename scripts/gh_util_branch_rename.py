@@ -139,10 +139,10 @@ def main():
     current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
 
     # GitHub connection for target repository
-    ZILVERTON_GITHUB_TOKEN = os.getenv('ZILVERTON_GITHUB_TOKEN')
-    ZILVERTON_CERT_PATH = os.getenv('ZILVERTON_CERT_PATH')
-    if not ZILVERTON_GITHUB_TOKEN:
-        raise ValueError("ZILVERTON_GITHUB_TOKEN environment variable not set.")
+    TARGET_GITHUB_TOKEN = os.getenv('TARGET_GITHUB_TOKEN')
+    TARGET_CERT_PATH = os.getenv('TARGET_CERT_PATH')
+    if not TARGET_GITHUB_TOKEN:
+        raise ValueError("TARGET_GITHUB_TOKEN environment variable not set.")
 
     # Get the input path of the filename from the argument
     list_repos_file_path = args.repo_file
@@ -185,7 +185,7 @@ def main():
                     log_and_print(f"...Renaming the Branch '{old_branch}' to '{new_branch}' Start...")
                     
                     # Rename the branch using GitHub API
-                    rename_github_branch_with_cert_validation(repo_detail, old_branch, new_branch, ZILVERTON_GITHUB_TOKEN, ZILVERTON_CERT_PATH)
+                    rename_github_branch_with_cert_validation(repo_detail, old_branch, new_branch, TARGET_GITHUB_TOKEN, TARGET_CERT_PATH)
                     log_and_print(f"...Completed Renaming the Branch '{old_branch}' to '{new_branch}' at Repo : '{repo_detail}'")
 
             except Exception as e:
@@ -194,7 +194,7 @@ def main():
             try:
                 log_and_print(f"{index}...Setting default branch '{default_branch}' at Repo : '{repo_detail}' ")
                 # You can add the logic to set the default branch here
-                set_default_branch(repo_detail, default_branch, ZILVERTON_GITHUB_TOKEN, ZILVERTON_CERT_PATH)
+                set_default_branch(repo_detail, default_branch, TARGET_GITHUB_TOKEN, TARGET_CERT_PATH)
 
             except Exception as e:
                 log_and_print(f"{index}...Failed to set default branch at Repo : '{repo_detail}' due to error: {str(e)}")

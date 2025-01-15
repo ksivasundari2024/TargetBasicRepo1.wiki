@@ -10,27 +10,27 @@ import logging
 current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
 
 # Source GitHub URL and authentication
-GITHUB_CIGNA_BASE_URL = "https://github.sys.cigna.com"
+GITHUB_SOURCE_BASE_URL = "https://github.sys.source.com"
 # GitHub connection for source repository
-CIGNA_GITHUB_TOKEN = os.getenv('CIGNA_GITHUB_TOKEN')
-CIGNA_CERT_PATH = "C:/00_Projects/CERTs/CignaA1RootCA.crt"
-if not CIGNA_GITHUB_TOKEN:
-    raise ValueError("CIGNA_GITHUB_TOKEN environment variable not set.")
-cigna_auth = Auth.Token(CIGNA_GITHUB_TOKEN)
-g_source = Github(base_url=f"{GITHUB_CIGNA_BASE_URL}/api/v3", auth=cigna_auth, verify=CIGNA_CERT_PATH)
+SOURCE_GITHUB_TOKEN = os.getenv('SOURCE_GITHUB_TOKEN')
+SOURCE_CERT_PATH = "C:/00_Projects/CERTs/SourceA1RootCA.crt"
+if not SOURCE_GITHUB_TOKEN:
+    raise ValueError("SOURCE_GITHUB_TOKEN environment variable not set.")
+source_auth = Auth.Token(SOURCE_GITHUB_TOKEN)
+g_source = Github(base_url=f"{GITHUB_SOURCE_BASE_URL}/api/v3", auth=source_auth, verify=SOURCE_CERT_PATH)
 
 # Target GitHub URL and authentication
-ZILVERTON_GITHUB_BASE_URL = "https://api.github.com"
-ZILVERTON_GITHUB_TOKEN = os.getenv('ZILVERTON_GITHUB_TOKEN')
-ZILVERTON_CERT_PATH = "C:/00_Projects/CERTs/ZscalerRootCA.crt"
-if not ZILVERTON_GITHUB_TOKEN:
-    raise ValueError("ZILVERTON_GITHUB_TOKEN environment variable not set.")
-target_auth = Auth.Token(ZILVERTON_GITHUB_TOKEN)
-g_target = Github(base_url=ZILVERTON_GITHUB_BASE_URL, auth=target_auth, verify=ZILVERTON_CERT_PATH)
+TARGET_GITHUB_BASE_URL = "https://api.github.com"
+TARGET_GITHUB_TOKEN = os.getenv('TARGET_GITHUB_TOKEN')
+TARGET_CERT_PATH = "C:/00_Projects/CERTs/TargetRootCA.crt"
+if not TARGET_GITHUB_TOKEN:
+    raise ValueError("TARGET_GITHUB_TOKEN environment variable not set.")
+target_auth = Auth.Token(TARGET_GITHUB_TOKEN)
+g_target = Github(base_url=TARGET_GITHUB_BASE_URL, auth=target_auth, verify=TARGET_CERT_PATH)
 
 # Hardcoded organization names
-SOURCE_ORG = "cigna"
-TARGET_ORG = "zilvertonz"
+SOURCE_ORG = "source"
+TARGET_ORG = "target"
 
 # Build system file indicators
 build_systems = {

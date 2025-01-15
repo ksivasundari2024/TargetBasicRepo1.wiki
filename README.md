@@ -61,12 +61,12 @@ Source-repo2;Target-repo2_to_be_migrated;team_topic2<,team_topic3>
 
 ##### Environment Variables
 Set the following environment variables:
-- `CIGNA_GITHUB_TOKEN`: Token for accessing the source GitHub organization.
-- `ZILVERTON_GITHUB_TOKEN`: Token for accessing the target GitHub organization.
+- `SOURCE_GITHUB_TOKEN`: Token for accessing the source GitHub organization.
+- `TARGET_GITHUB_TOKEN`: Token for accessing the target GitHub organization.
 
 ##### Certificates Environment Variables
-- `CIGNA_CERT_PATH`: Path to the source organization certificate (e.g., `C:/00_Projects/CERTs/CignaA1RootCA.crt`).
-- `ZILVERTON_CERT_PATH`: Path to the target organization certificate (e.g., `C:/00_Projects/CERTs/ZscalerRootCA.crt`).
+- `SOURCE_CERT_PATH`: Path to the source organization certificate (e.g., `C:/00_Projects/CERTs/SourceA1RootCA.crt`).
+- `TARGET_CERT_PATH`: Path to the target organization certificate (e.g., `C:/00_Projects/CERTs/TargetRootCA.crt`).
 
 #### Setup
 1. Clone or download this repository to your local machine.
@@ -112,8 +112,8 @@ python migration_repo_only.py -r ./repos_to_migrate.txt -o ./migration_output
 - Logs errors and skips repositories with issues.
 
 #### Troubleshooting
-1. **Environment Variables Not Set**: Ensure `CIGNA_GITHUB_TOKEN` and `ZILVERTON_GITHUB_TOKEN` are set.
-2. **Certificate Errors**: Update `CIGNA_CERT_PATH` and `ZILVERTON_CERT_PATH`.
+1. **Environment Variables Not Set**: Ensure `SOURCE_GITHUB_TOKEN` and `TARGET_GITHUB_TOKEN` are set.
+2. **Certificate Errors**: Update `SOURCE_CERT_PATH` and `TARGET_CERT_PATH`.
 3. **Git Errors**: Ensure `git` is installed and added to the system PATH.
 
 ---
@@ -148,8 +148,8 @@ pip install requests
 ##### Environment Variables
 
 Set the following environment variables:
-- `ZILVERTON_GITHUB_TOKEN`: Personal access token for GitHub API authentication.
-- `ZILVERTON_CERT_PATH`: Path to the SSL certificate for GitHub API validation.
+- `TARGET_GITHUB_TOKEN`: Personal access token for GitHub API authentication.
+- `TARGET_CERT_PATH`: Path to the SSL certificate for GitHub API validation.
 
 ##### Input File Format
 
@@ -196,7 +196,7 @@ python branch_utility.py -r ./repos.csv -o ./output
 5. Log results for each operation.
 
 #### Troubleshooting
-1. **Environment Variables Missing**: Ensure `ZILVERTON_GITHUB_TOKEN` and `ZILVERTON_CERT_PATH` are set.
+1. **Environment Variables Missing**: Ensure `TARGET_GITHUB_TOKEN` and `TARGET_CERT_PATH` are set.
 2. **SSL Errors**: Verify the certificate path.
 3. **Malformed Input File**: Check the file format.
 4. **Permission Issues**: Ensure the GitHub token has sufficient permissions.

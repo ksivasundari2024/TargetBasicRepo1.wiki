@@ -13,7 +13,7 @@ GHEC_TOKEN = ""
 
 # Mapping of source to target repositories
 REPO_MAPPING = {
-    "zilvertonz/usmg-capgemini-migration-utilities": "zilvertonz/TEST-capgemini-migration-DELETE",
+    "target/usmg-capgemini-migration-utilities": "target/TEST-capgemini-migration-DELETE",
     # Add more mappings as needed
 }
 

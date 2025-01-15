@@ -24,26 +24,6 @@ def print_separator_with_repo_name(repo_name, phase="...Starting Migration...", 
     ### Print the formatted separator with the message centered
     log_and_print(f"\n{'=' * left_equals}{repo_display}{'=' * right_equals}\n")
 
-def detect_language_and_build_system(gh_source,org_repo_name):
-    try:
-        repo = gh_source.get_repo(org_repo_name)
-        primary_language = repo.language
-
-        contents = repo.get_contents("")
-        repo_files = [content.path for content in contents]
-        
-        detected_build_systems = []
-        for build_system, indicator_file in build_systems.items():
-            if any(indicator_file in file for file in repo_files):
-                detected_build_systems.append(build_system)
-        
-        build_systems_detected = ', '.join(detected_build_systems) if detected_build_systems else "No common build system detected."
-
-        return primary_language, build_systems_detected
-    except Exception as e:
-        log_and_print(f"...Error while fetching repository data for {org_repo_name}: {e}","error")
-        return None, None
-    
 def load_repositories_from_file(repo_file_path):
     repos = []
     try:
@@ -395,9 +375,6 @@ def main():
     for source_org_repo_name, target_org_repo_name , additional_topic_name in repo_mappings:
         print_separator_with_repo_name(source_org_repo_name, phase="Starting migration",counter=count)
         log_and_print(f"...Repository: {source_org_repo_name} basic details:---")
-        primary_language, build_system = detect_language_and_build_system(gh_source,source_org_repo_name)
-        log_and_print(f"...- Primary Language: {primary_language}")
-        log_and_print(f"...- Build System(s): {build_system}")
 
         local_repo_path = os.path.join(os.getcwd(), target_org_repo_name)
         ### Cleanup previous work if it exists
@@ -469,11 +446,17 @@ def main():
 ### ---main program starts here ---
 if __name__ == "__main__":
     ### Source GH Base GitHub URL
-    GH_SOURCE_BASE_URL = "https://github.sys.cigna.com/"
     GH_SOURCE_BASE_URL = "https://github.com"
     GH_SOURCE_BASE_API_URL = f"{GH_SOURCE_BASE_URL}/api/v3"
     ### Target GH Base GitHub URL
+    GH_TARGET_BASE_URL = "https://github.com"
     GH_TARGET_BASE_API_URL = "https://api.github.com"
+
+    ### Specific hardcoded values to be cleaned up 
+    TARGET_DEFAULT_BRANCH_NAME = "develop"
+    GH_COMMOM_TOPIC_NAMES = "mto-devops"
+    GH_COMMON_TEAM_NAME = "O_GTHB_GOVTDEVOPS-OWNERS"
+    GH_TEAM_PERMISSION = "admin"
 
     ### repository input file delimiter 
     INPUT_FILE_DELIMITER = "::"
@@ -481,31 +464,4 @@ if __name__ == "__main__":
     ### Get the current date and time, and format it
     current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
 
-    ### Build system file indicators
-    build_systems = {
-        'maven': 'pom.xml',
-        'gradle': 'build.gradle',
-        'npm': 'package.json',
-        'yarn': 'yarn.lock',
-        'make': 'Makefile',
-        'cmake': 'CMakeLists.txt',
-        'bazel': 'BUILD',
-        'go': 'go.mod',
-        'rust': 'Cargo.toml',
-        'python_setuptools': 'setup.py',
-        'python_pip': 'requirements.txt',
-        'python_pyproject': 'pyproject.toml',
-        'ruby_bundler': 'Gemfile',
-        'ruby_gem': '.gemspec',
-        'dotNET_CS': '.csproj',
-        'dotNET_VB': '.vbproj',
-        'dotNET_FS': '.fsproj',
-        'dotNET_Solution': '.sln',
-        'dotNET_SDK': 'global.json',
-        'dotNET_NuGet': 'packages.config'
-    }
-    TARGET_DEFAULT_BRANCH_NAME = "develop"
-    GH_COMMOM_TOPIC_NAMES = "mto-devops"
-    GH_COMMON_TEAM_NAME = "O_GTHB_GOVTDEVOPS-OWNERS"
-    GH_TEAM_PERMISSION = "admin"
     main()

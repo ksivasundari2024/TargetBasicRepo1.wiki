@@ -1,1 +1,1 @@
-zilvertonz/usmg-capgemini-migration-utilities::zilvertonz/TEST-capgemini-migration-DELETE::cap-devops
+target/usmg-capgemini-migration-utilities::target/TEST-capgemini-migration-DELETE::cap-devops
