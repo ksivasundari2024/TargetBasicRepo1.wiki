@@ -1,6 +1,0 @@
-source/Capgemini-test-repo1-DELETE::target/TEST-55-Capgemini-test-repo1-DELETE::digitalapps
-source/Capgemini-test-repo2-DELETE::target/TEST-55-Capgemini-test-repo2-DELETE::digitalapps
-source/TEST-capgemini-migration-utilities-DELETE::target/TEST22-capgemini-migration-utilities-DELETE::test1,test2
-source/Capgemini-test-repo1-DELETE::target/TEST-66-Capgemini-test-repo1-DELETE::digitalapps
-source/Capgemini-test-repo2-DELETE::target/TEST-66-Capgemini-test-repo2-DELETE::digitalapps
-source/TEST-capgemini-migration-utilities-DELETE::target/TEST33-capgemini-migration-utilities-DELETE::test1,test2
