@@ -1,0 +1,48 @@
+name: Execute Shell Script
+
+on:
+  workflow_call:
+    inputs:
+      project-type:
+        required: true
+        type: string
+      role_arn:
+        required: true
+        type: string
+      shell_script:
+        required: true
+        type: string
+      shell_script_parameters:
+        required: false
+        type: string
+
+jobs:
+  execute-shell-script:
+    name: Execute Shell Script
+    runs-on: ubuntu-latest
+
+    steps:
+      # Checkout repository
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      # Install AWS CLI
+      - name: Install AWS CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y awscli
+
+      # Assume the AWS Role
+      - name: Assume AWS Role
+        id: assume-role
+        run: |
+          CREDS=$(aws sts assume-role --role-arn ${{ inputs.role_arn }} --role-session-name GitHubActionsSession)
+          echo "AWS_ACCESS_KEY_ID=$(echo $CREDS | jq -r '.Credentials.AccessKeyId')" >> $GITHUB_ENV
+          echo "AWS_SECRET_ACCESS_KEY=$(echo $CREDS | jq -r '.Credentials.SecretAccessKey')" >> $GITHUB_ENV
+          echo "AWS_SESSION_TOKEN=$(echo $CREDS | jq -r '.Credentials.SessionToken')" >> $GITHUB_ENV
+
+      # Run the shell script with parameters
+      - name: Execute Shell Script
+        run: |
+          chmod +x ${{ inputs.shell_script }}
+          ./${{ inputs.shell_script }} ${{ inputs.shell_script_parameters }}
