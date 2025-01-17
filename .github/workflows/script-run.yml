@@ -3,13 +3,10 @@ name: Execute Shell Script
 on:
   workflow_call:
     inputs:
-      project-type:
-        required: true
-        type: string
       role_arn:
         required: true
         type: string
-      shell_script:
+      shell_script_name:
         required: true
         type: string
       shell_script_parameters:
@@ -17,32 +14,83 @@ on:
         type: string
 
 jobs:
-  execute-shell-script:
-    name: Execute Shell Script
-    runs-on: ubuntu-latest
+  shell_script_run:
+    runs-on:
+      group: ubuntu-latest
 
     steps:
       # Checkout repository
       - name: Checkout code
         uses: actions/checkout@v3
 
-      # Install AWS CLI
+      # # Install AWS CLI using the provided method
       - name: Install AWS CLI
         run: |
           sudo apt-get update
-          sudo apt-get install -y awscli
-
-      # Assume the AWS Role
-      - name: Assume AWS Role
-        id: assume-role
+          sudo apt-get install -y unzip curl
+          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          unzip awscliv2.zip
+          sudo ./aws/install --update
+      
+      # Install saml2aws 
+      - name: Install saml2aws
         run: |
-          CREDS=$(aws sts assume-role --role-arn ${{ inputs.role_arn }} --role-session-name GitHubActionsSession)
-          echo "AWS_ACCESS_KEY_ID=$(echo $CREDS | jq -r '.Credentials.AccessKeyId')" >> $GITHUB_ENV
-          echo "AWS_SECRET_ACCESS_KEY=$(echo $CREDS | jq -r '.Credentials.SecretAccessKey')" >> $GITHUB_ENV
-          echo "AWS_SESSION_TOKEN=$(echo $CREDS | jq -r '.Credentials.SessionToken')" >> $GITHUB_ENV
+          # Download the latest release of saml2aws for Linux (amd64)
+          curl -Lo saml2aws https://github.com/Versent/saml2aws/releases/download/v2.31.0/saml2aws_2.31.0_linux_amd64
+          # Verify the file is downloaded and is an executable
+          file saml2aws
+          # Make the file executable
+          chmod +x saml2aws
+          # Move it to a directory in $PATH
+          sudo mv saml2aws /usr/local/bin/
+          # Make the file executable
+          chmod +x saml2aws
+          # Verify the installation
+          saml2aws --version
+
+      # Install saml2aws using wget
+      - name: Install saml2aws using wget
+        run: |
+          # Correct download URL for saml2aws v2.30.0 for Linux (amd64)
+          wget https://github.com/Versent/saml2aws/releases/download/v2.30.0/saml2aws_2.30.0_linux_amd64 -O saml2aws
+          # Check file type to ensure it's the correct binary
+          file saml2aws
+          # Make the binary executable
+          chmod +x saml2aws
+          # Move it to a directory in $PATH
+          sudo mv saml2aws /usr/local/bin/
+          # Verify the installation
+          saml2aws --version
+          
+      # Debug: Check installation of saml2aws
+      - name: Debug saml2aws installation
+        run: |
+          ls -l /usr/local/bin/saml2aws
+          file /usr/local/bin/saml2aws
+          
+      # Debug: Output role_arn to ensure it's being passed correctly
+      # - name: Debug role_arn
+      #   run: |
+      #     echo "Role ARN: ${{ inputs.role_arn }}"
+
+      # # Assume the AWS Role
+      # - name: Assume AWS Role
+      #   id: assume-role
+      #   run: |
+      #     # Ensure role_arn input is properly set
+      #     if [ -z "${{ inputs.role_arn }}" ]; then
+      #       echo "Error: role_arn is not set"
+      #       exit 1
+      #     fi
+
+      #     # Run the assume-role command
+      #     CREDS=$(aws sts assume-role --role-arn "${{ inputs.role_arn }}" --role-session-name GitHubActionsSession)
+      #     echo "AWS_ACCESS_KEY_ID=$(echo $CREDS | jq -r '.Credentials.AccessKeyId')" >> $GITHUB_ENV
+      #     echo "AWS_SECRET_ACCESS_KEY=$(echo $CREDS | jq -r '.Credentials.SecretAccessKey')" >> $GITHUB_ENV
+      #     echo "AWS_SESSION_TOKEN=$(echo $CREDS | jq -r '.Credentials.SessionToken')" >> $GITHUB_ENV
 
       # Run the shell script with parameters
       - name: Execute Shell Script
         run: |
-          chmod +x ${{ inputs.shell_script }}
-          ./${{ inputs.shell_script }} ${{ inputs.shell_script_parameters }}
+          chmod +x ${{ inputs.shell_script_name }}
+          ./${{ inputs.shell_script_name }} ${{ inputs.shell_script_parameters }}
