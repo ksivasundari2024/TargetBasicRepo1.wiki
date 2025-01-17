@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    uses: sense-DevSecOps/github-utilities/blob/sudhakar/.github/workflows/script-run.yml
+    uses: sense-DevSecOps/github-utilities/blob/sudhakar/.github/workflows/script-run.yml@sudhakar
     with:
       project-type: 'shell_script'
       role_arn: 'arn:aws:iam::1111111111:role/GHACTIONS'
