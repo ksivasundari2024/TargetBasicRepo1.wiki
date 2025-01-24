@@ -5,6 +5,9 @@
 ### Index
 1. [Repository Migration Utility (`migration_repo_only.py`)](#1-repository-migration-utility-migration_repo_onlypy)
 2. [Branch Utility Script](#2-branch-utility-script)
+3. [GitHub Team Role Management Utility](#3-github-team-role-management-utility)
+
+---
 
 ### 1. Repository Migration Utility (`migration_repo_only.py`)
 
@@ -61,12 +64,12 @@ Source-repo2;Target-repo2_to_be_migrated;team_topic2<,team_topic3>
 
 ##### Environment Variables
 Set the following environment variables:
-- `SOURCE_GITHUB_TOKEN`: Token for accessing the source GitHub organization.
-- `TARGET_GITHUB_TOKEN`: Token for accessing the target GitHub organization.
+- `CIGNA_GITHUB_TOKEN`: Token for accessing the source GitHub organization.
+- `ZILVERTON_GITHUB_TOKEN`: Token for accessing the target GitHub organization.
 
 ##### Certificates Environment Variables
-- `SOURCE_CERT_PATH`: Path to the source organization certificate (e.g., `C:/00_Projects/CERTs/SourceA1RootCA.crt`).
-- `TARGET_CERT_PATH`: Path to the target organization certificate (e.g., `C:/00_Projects/CERTs/TargetRootCA.crt`).
+- `CIGNA_CERT_PATH`: Path to the source organization certificate (e.g., `C:/00_Projects/CERTs/CignaA1RootCA.crt`).
+- `ZILVERTON_CERT_PATH`: Path to the target organization certificate (e.g., `C:/00_Projects/CERTs/ZscalerRootCA.crt`).
 
 #### Setup
 1. Clone or download this repository to your local machine.
@@ -112,8 +115,8 @@ python migration_repo_only.py -r ./repos_to_migrate.txt -o ./migration_output
 - Logs errors and skips repositories with issues.
 
 #### Troubleshooting
-1. **Environment Variables Not Set**: Ensure `SOURCE_GITHUB_TOKEN` and `TARGET_GITHUB_TOKEN` are set.
-2. **Certificate Errors**: Update `SOURCE_CERT_PATH` and `TARGET_CERT_PATH`.
+1. **Environment Variables Not Set**: Ensure `CIGNA_GITHUB_TOKEN` and `ZILVERTON_GITHUB_TOKEN` are set.
+2. **Certificate Errors**: Update `CIGNA_CERT_PATH` and `ZILVERTON_CERT_PATH`.
 3. **Git Errors**: Ensure `git` is installed and added to the system PATH.
 
 ---
@@ -148,8 +151,8 @@ pip install requests
 ##### Environment Variables
 
 Set the following environment variables:
-- `TARGET_GITHUB_TOKEN`: Personal access token for GitHub API authentication.
-- `TARGET_CERT_PATH`: Path to the SSL certificate for GitHub API validation.
+- `ZILVERTON_GITHUB_TOKEN`: Personal access token for GitHub API authentication.
+- `ZILVERTON_CERT_PATH`: Path to the SSL certificate for GitHub API validation.
 
 ##### Input File Format
 
@@ -196,7 +199,94 @@ python branch_utility.py -r ./repos.csv -o ./output
 5. Log results for each operation.
 
 #### Troubleshooting
-1. **Environment Variables Missing**: Ensure `TARGET_GITHUB_TOKEN` and `TARGET_CERT_PATH` are set.
+1. **Environment Variables Missing**: Ensure `ZILVERTON_GITHUB_TOKEN` and `ZILVERTON_CERT_PATH` are set.
 2. **SSL Errors**: Verify the certificate path.
 3. **Malformed Input File**: Check the file format.
 4. **Permission Issues**: Ensure the GitHub token has sufficient permissions.
+
+---
+
+### 3. GitHub Team Role Management Utility
+
+This utility automates the process of assigning or updating roles for GitHub teams on repositories. It integrates with the GitHub API and handles tasks like fetching organization teams, checking repository permissions, and assigning roles.
+
+#### Features
+- Assign roles (`admin`, `maintain`, `push`, or `pull`) to GitHub teams for repositories.
+- Fetch all teams in an organization (supports pagination).
+- Check and update team permissions on repositories.
+- Handles GitHub API rate limits automatically.
+- Logs operations and errors for debugging.
+
+#### Prerequisites
+
+##### Required Environment Variables:
+1. `ZILVERTON_GITHUB_TOKEN`: GitHub Personal Access Token with the required scopes (e.g., `admin:org`, `repo`).
+2. `ZILVERTON_CERT_PATH`: Path to the SSL certificate for secure API communication (if required).
+
+##### Required Python Libraries:
+Install the required libraries using:
+```bash
+pip install requests
+```
+
+#### Usage
+
+##### 1. Input File Format
+The input file should be a `CSV` file with the following format:
+```
+<org_name>/<repo_name>;<team1>=<role1>,<team2>=<role2>
+```
+- **Example File (`repos.csv`)**:
+  ```
+  my-org/my-repo1;team1=admin,team2=pull
+  my-org/my-repo2;team3=push
+  ```
+
+##### 2. Command-Line Arguments
+Run the script with the following arguments:
+```bash
+python script.py -r <path_to_input_file> -o <output_directory>
+```
+- **Arguments**:
+  - `-r` or `--repo_file`: Path to the input CSV file (required).
+  - `-o` or `--output_folder`: Path to save log files and summaries (default: `./output`).
+
+##### 3. Example Usage
+```bash
+python script.py -r repos.csv -o ./output
+```
+
+#### How It Works
+
+##### Main Workflow:
+1. **Load Input File**: Reads repository and team-role mappings from the input file.
+2. **Fetch Teams**: Retrieves all teams in the organization (handles pagination).
+3. **Check Permissions**: Verifies if the specified role is already assigned to the team.
+4. **Assign or Update Role**: Adds or updates the role for the team on the repository using the GitHub API.
+5. **Log Results**: Logs success or error messages for each operation.
+
+##### Log Files:
+- **Migration Summary**: Saved in the output directory as `Add_Team_STATUS_<timestamp>.csv`.
+- **Detailed Logs**: Saved in the output directory as `LOG_<timestamp>.log`.
+
+#### Example Log Output
+**Success Message:**
+```
+SUCCESS: Assigned 'admin' role to team 'team1' on repository 'my-org/my-repo1'.
+```
+
+**Error Message:**
+```
+ERROR: Team 'team2' does not exist in the organization.
+```
+
+#### Error Handling
+- **Invalid Repository/Team Format**: Validates input and logs errors for malformed entries.
+- **Rate Limit Exceeded**: Automatically retries after sleeping until the reset time.
+- **Network Issues**: Logs and raises exceptions for failed API calls.
+
+#### License
+This utility is open-source and can be modified to suit your needs.
+
+#### Contact
+For issues or feature requests, please contact Capgemini.
