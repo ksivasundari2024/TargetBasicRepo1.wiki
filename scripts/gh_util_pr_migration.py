@@ -2,16 +2,16 @@ import requests
 import json
 
 # Configuration
-source_repo = "target/usmg-capgemini-migration-utilities"  # Replace with your source repo
-target_repo = "target/TEST-capgemini-migration-DELETE"  # Replace with your target repo
+source_repo = ""  # Replace with your source repo
+target_repo = ""  # Replace with your target repo
 ghes_url = "https://api.github.com" #"https://github.sys.source.com/api/v3"  # Replace with your GHES API URL
 ghec_url = "https://api.github.com"  # GitHub Cloud API URL
-ghes_token = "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" # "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"  # Replace with your GHES token
-ghec_token = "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"  # Replace with your GHEC token
+ghes_token = "" #   # Replace with your GHES token
+ghec_token = ""  # Replace with your GHEC token
 
 # Path to your custom CA certificate file (if any)
-ghes_ca_cert_path = "C:/00_Projects/CERTs/TargetRootCA.crt"  #"C:/00_Projects/CERTs/SourceA1RootCA.crt"  # Custom CA cert for GHES
-ghec_ca_cert_path = "C:/00_Projects/CERTs/TargetRootCA.crt"  # Custom CA cert for GHEC (optional)
+ghes_ca_cert_path = ""  # Custom CA cert for GHES
+ghec_ca_cert_path = ""  # Custom CA cert for GHEC (optional)
 
 # Headers for API requests
 ghes_headers = {"Authorization": f"token {ghes_token}"}
