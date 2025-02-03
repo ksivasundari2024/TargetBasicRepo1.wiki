@@ -22,6 +22,12 @@ def load_repositories_from_file(repo_file_path):
         log_and_print(f"Error reading the file {repo_file_path}: {e}", "error")
     return repos
 
+# Extract repo name & org name from repo string format 'org_name/repo_name'  
+def extract_org_and_repo(repo_str: str):
+    # Split the string into org and repo name
+    org_name, repo_name = repo_str.split('/')
+    return org_name, repo_name 
+
 # Log and print messages with colors
 def log_and_print(message, log_level='info'):
     RED = '\033[31m'
@@ -43,8 +49,32 @@ def log_and_print(message, log_level='info'):
         logging.info(f": {message}")
         print(f"{log_datetime}: {message}") 
 
-# Add or update GitHub team role for a repository
-def check_and_add_github_team_with_role(org_name, team_name, repo_name, token, cert_path, role="push"):
+# Centralized API request function with rate-limit handling
+def make_api_request(url, method="GET", headers=None, data=None, verify=True):
+    try:
+        if method == "GET":
+            response = requests.get(url, headers=headers, verify=verify)
+        elif method == "PUT":
+            response = requests.put(url, headers=headers, json=data, verify=verify)
+        else:
+            raise ValueError("Unsupported HTTP method")
+
+        # Handle rate limiting
+        if response.status_code == 403 and "X-RateLimit-Remaining" in response.headers and response.headers["X-RateLimit-Remaining"] == "0":
+            reset_time = int(response.headers.get("X-RateLimit-Reset", 0))
+            sleep_time = max(0, reset_time - int(datetime.datetime.now().timestamp()))
+            log_and_print(f"Rate limit exceeded. Sleeping for {sleep_time} seconds...", "warning")
+            time.sleep(sleep_time)
+            return make_api_request(url, method, headers, data, verify)  # Retry after sleep
+
+        response.raise_for_status()
+        return response
+    except requests.exceptions.RequestException as e:
+        log_and_print(f"API request error: {e}", "error")
+        raise
+
+# Check and add GitHub team role
+def check_and_add_github_team_with_role(org_name, repo_name, team_name, role, token, cert_path):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -53,46 +83,46 @@ def check_and_add_github_team_with_role(org_name, team_name, repo_name, token, c
     try:
         # Step 1: Fetch all teams in the organization
         teams_url = f"{GITHUB_BASE_API_URL}/orgs/{org_name}/teams"
-        response = requests.get(teams_url, headers=headers, verify=cert_path)
-        response.raise_for_status()
+        log_and_print(f"Fetching teams from URL: {teams_url}")
+        teams = []
+        while teams_url:
+            response = make_api_request(teams_url, headers=headers, verify=cert_path)
+            teams.extend(response.json())
+            teams_url = response.links.get('next', {}).get('url')
 
+        print(" -----------------------------------------------------------Team ---------------------------------------------")
+  
         # Find the team slug
-        team_slug = None
-        for team in response.json():
-            if team['name'] == team_name:
-                team_slug = team['slug']
-                break
-
+        team_slug = next((team['slug'] for team in teams if team['name'] == team_name), None)
         if not team_slug:
             log_and_print(f"ERROR: Team '{team_name}' does not exist in the organization.", "error")
             return
 
-        # Step 2: Check if the team already has the specified role on the repository
-        repo_team_url = f"{GITHUB_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/repos/{org_name}/{repo_name}"
-        response = requests.get(repo_team_url, headers=headers, verify=cert_path)
+        # Step 2: Check current role on the repository
+        res_code = ''
+        try:
+            repo_team_url = f"{GITHUB_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/repos/{org_name}/{repo_name}"
+            response = make_api_request(repo_team_url, headers=headers, verify=cert_path)
+        except Exception as e:
+            log_and_print(f"WARNING : Team '{team_name}' is not associated with repository '{repo_name}'. Adding now.{response.status_code} ", "warning")  
+            res_code = response.status_code  
 
-        if response.status_code == 404:
+        print(f" test {res_code}")
+        if res_code == 404:
             log_and_print(f"INFO: Team '{team_name}' is not associated with repository '{repo_name}'. Adding now.", "warning")
-        elif response.status_code == 200:
-            team_repo_info = response.json()
-            if 'permission' in team_repo_info and team_repo_info['permission'] == role:
-                log_and_print(f"INFO: Team '{team_name}' already has the '{role}' role on repository '{repo_name}'.", "success")
-                return
+        elif res_code == 200 and response.json().get("permission") == role:
+            log_and_print(f"INFO: Team '{team_name}' already has the '{role}' role on repository '{repo_name}'.", "success")
+            return
 
         # Step 3: Add or update the team role on the repository
         add_team_url = f"{GITHUB_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/repos/{org_name}/{repo_name}"
         payload = {"permission": role}
-        response = requests.put(add_team_url, json=payload, headers=headers, verify=cert_path)
-        response.raise_for_status()
-
+        make_api_request(add_team_url, method="PUT", headers=headers, data=payload, verify=cert_path)
         log_and_print(f"SUCCESS: Assigned '{role}' role to team '{team_name}' on repository '{repo_name}'.", "success")
 
-    except requests.exceptions.SSLError as e:
-        log_and_print(f"ERROR: SSL certificate validation failed: {e}", "error")
-    except requests.exceptions.RequestException as e:
-        log_and_print(f"ERROR: A request error occurred: {e}", "error")
     except Exception as e:
         log_and_print(f"ERROR: An unexpected error occurred: {e}", "error")
+
 
 # Main function
 def main():
@@ -106,13 +136,14 @@ def main():
 
     current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
 
-    TARGET_GITHUB_TOKEN = os.getenv('TARGET_GITHUB_TOKEN')
-    TARGET_CERT_PATH = os.getenv('TARGET_CERT_PATH')
+    TARGET_GITHUB_TOKEN = os.getenv('ZILVERTON_GITHUB_TOKEN')
+    TARGET_CERT_PATH = os.getenv('ZILVERTON_CERT_PATH')
 
     if not TARGET_GITHUB_TOKEN:
-        raise ValueError("TARGET_GITHUB_TOKEN environment variable not set.")
+        raise ValueError("ZILVERTON_GITHUB_TOKEN environment variable not set.")
     if not TARGET_CERT_PATH:
-        raise ValueError("TARGET_CERT_PATH environment variable not set.")
+        raise ValueError("ZILVERTON_CERT_PATH environment variable not set.")
+
 
     branch_util_summary_file = f"{output_log_folder}/Add_Team_STATUS_{current_datetime}.csv"
     migration_log_file = f"{output_log_folder}/LOG_{current_datetime}.log"
@@ -130,15 +161,18 @@ def main():
                 log_and_print(f"{index}: Processing repository '{repo_detail}' with team mappings '{github_team_mapping}'.")
                 github_team_role_list = github_team_mapping.split(",")
 
+                # extract org and repo from input data 
+                org_name, repo_name = extract_org_and_repo(repo_detail)
+
                 for mapping in github_team_role_list:
                     team_name, role_name = mapping.split("=")
                     check_and_add_github_team_with_role(
-                        org_name=repo_detail.split("/")[0],
-                        team_name=team_name,
-                        repo_name=repo_detail.split("/")[1],
+                        org_name,
+                        repo_name,
+                        team_name,
+                        role=role_name,
                         token=TARGET_GITHUB_TOKEN,
-                        cert_path=TARGET_CERT_PATH,
-                        role=role_name
+                        cert_path=TARGET_CERT_PATH
                     )
 
             except Exception as e:
