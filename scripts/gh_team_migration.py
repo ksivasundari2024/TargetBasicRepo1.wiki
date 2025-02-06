@@ -29,22 +29,51 @@ def log_and_print(message, log_level='info'):
         logging.info(f": {message}")
         print(f"{log_datetime}: INFO: {message}")
 
-def write_migration_summary(migration_summary_file_path, team_name, status, error_message=""):
+def write_migration_summary(migration_summary_file_path, team_name, status, users_status=None, error_message=""):
     """Write migration status to CSV file"""
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    # Create the directory if it doesn't exist
+    os.makedirs(os.path.dirname(migration_summary_file_path), exist_ok=True)
+    
+    # Check if file exists to write headers
     file_exists = os.path.isfile(migration_summary_file_path)
     
-    with open(migration_summary_file_path, mode='a', newline='', encoding='utf-8') as csv_file:
-        fieldnames = ['team_name', 'status', 'error_message', 'timestamp']
-        writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
+    with open(migration_summary_file_path, 'a', newline='') as csvfile:
+        fieldnames = ['timestamp', 'team_name', 'status', 'users_migrated', 'users_skipped', 'users_failed', 'user_details', 'error_message']
+        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
         
         if not file_exists:
             writer.writeheader()
         
+        # Initialize user statistics
+        users_migrated = 0
+        users_skipped = 0
+        users_failed = 0
+        user_details = []
+        
+        # Process user status if provided
+        if users_status:
+            for username, user_status in users_status.items():
+                if user_status.get('status') == 'success':
+                    users_migrated += 1
+                    user_details.append(f"{username}: Successful - {user_status.get('role', 'member')}")
+                elif user_status.get('status') == 'skipped':
+                    users_skipped += 1
+                    user_details.append(f"{username}: Skipped - {user_status.get('reason', 'Unknown reason')}")
+                else:
+                    users_failed += 1
+                    user_details.append(f"{username}: Failed - {user_status.get('error', 'Unknown error')}")
+        
         writer.writerow({
+            'timestamp': timestamp,
             'team_name': team_name,
             'status': status,
-            'error_message': error_message,
-            'timestamp': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            'users_migrated': users_migrated,
+            'users_skipped': users_skipped,
+            'users_failed': users_failed,
+            'user_details': '; '.join(user_details) if user_details else 'No user details available',
+            'error_message': error_message
         })
 
 def handle_rate_limit(gh_client):
@@ -185,6 +214,8 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
 def migrate_team_members(source_team, target_team, gh_target, target_org):
     """Migrate members from source team to target team"""
     success = True
+    users_status = {}
+    
     try:
         # Get all members with their roles from source team
         members = get_team_members(source_team)
@@ -194,6 +225,7 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             try:
                 if not username or not username.strip():
                     log_and_print(f"Invalid username found in team '{source_team.name}'. Skipping...", "warning")
+                    users_status[username] = {'status': 'skipped', 'reason': 'Invalid username'}
                     continue
 
                 username = username.strip()
@@ -203,16 +235,19 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                 validated_username = validate_user(gh_target, username)
                 if not validated_username:
                     log_and_print(f"User '{username}' not found on GitHub. Skipping...", "warning")
+                    users_status[username] = {'status': 'skipped', 'reason': 'not found'}
                     continue
                 
                 # Check if user exists and is an owner
                 if is_org_owner(gh_target, target_org, validated_username):
                     log_and_print(f"User '{validated_username}' is an owner of organization '{target_org}'. Skipping team membership...", "warning")
+                    users_status[validated_username] = {'status': 'skipped', 'reason': 'Organization owner'}
                     continue
 
                 # Check if user exists in target organization
                 if not user_exists_in_org(gh_target, target_org, validated_username):
                     log_and_print(f"User '{validated_username}' does not exist in organization '{target_org}'. Skipping...", "warning")
+                    users_status[validated_username] = {'status': 'skipped', 'reason': 'Not a member of target organization'}
                     continue
 
                 try:
@@ -223,6 +258,7 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                     if current_role:
                         if current_role == role:
                             log_and_print(f"User '{validated_username}' already has role '{role}' in team '{target_team.name}'. Skipping...", "warning")
+                            users_status[validated_username] = {'status': 'skipped', 'reason': f'Already has role {role}'}
                             continue
                         else:
                             log_and_print(f"Updating role for '{validated_username}' from '{current_role}' to '{role}' in team '{target_team.name}'", "info")
@@ -231,34 +267,60 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                     log_and_print(f"Adding/Updating user '{validated_username}' with role '{role}' to team '{target_team.name}'", "info")
                     if add_team_membership(target_team, gh_target, validated_username, role):
                         log_and_print(f"Successfully {'updated' if current_role else 'added'} {validated_username} as {role} to team '{target_team.name}'", "success")
+                        users_status[validated_username] = {'status': 'success', 'role': role}
                     else:
                         log_and_print(f"Failed to add user '{validated_username}' to team '{target_team.name}'", "error")
+                        users_status[validated_username] = {'status': 'failed', 'error': 'Failed to add user to team'}
                         success = False
                     
                 except GithubException as e:
+                    error_msg = ""
                     if e.status == 404:
+                        error_msg = "User not found when adding to team. They may need to accept the organization invitation first."
                         log_and_print(f"User '{validated_username}' not found when adding to team. They may need to accept the organization invitation first.", "warning")
                     elif e.status == 422:
+                        error_msg = "Cannot add user to team. User may need to accept organization invitation first."
                         log_and_print(f"Cannot add user '{validated_username}' to team. User may need to accept organization invitation first.", "warning")
                     else:
                         error_msg = e.data.get('message', str(e))
                         log_and_print(f"GitHub API Error adding {validated_username} to team '{target_team.name}': {error_msg}", "error")
                         success = False
+                    users_status[validated_username] = {'status': 'failed', 'error': error_msg}
+                    
             except RateLimitExceededException:
                 handle_rate_limit(gh_target)
                 continue  # Will retry in the next iteration
             except Exception as e:
-                error_msg = f"Unexpected error adding {username} to team '{target_team.name}': {str(e)}"
-                log_and_print(error_msg, "error")
+                error_msg = f"Unexpected error: {str(e)}"
+                log_and_print(f"Unexpected error adding {username} to team '{target_team.name}': {str(e)}", "error")
                 log_and_print(f"Error type: {type(e)}", "error")
                 log_and_print(f"Error details: {str(e)}", "error")
+                users_status[username] = {'status': 'failed', 'error': error_msg}
                 success = False
+        
+        # Write summary after processing all users
+        write_migration_summary(
+            os.path.join("output", "migration_summary.csv"),
+            target_team.name,
+            "success" if success else "failed",
+            users_status,
+            "" if success else "Some users could not be migrated"
+        )
         
         return success
     except Exception as e:
+        error_msg = f"Error migrating members: {str(e)}"
         log_and_print(f"Error migrating members for team '{source_team.name}': {str(e)}", "error")
         log_and_print(f"Error type: {type(e)}", "error")
         log_and_print(f"Error details: {str(e)}", "error")
+        
+        write_migration_summary(
+            os.path.join("output", "migration_summary.csv"),
+            target_team.name if target_team else "Unknown Team",
+            "failed",
+            users_status,
+            error_msg
+        )
         return False
 
 def migrate_teams(gh_source, gh_target, source_org, target_org, teams_to_migrate=None):
@@ -293,7 +355,7 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, teams_to_migrate
                 status = "failed"
                 
             write_migration_summary(
-                migration_summary_file_path,
+                os.path.join("output", "migration_summary.csv"),
                 source_team.name,
                 status
             )
