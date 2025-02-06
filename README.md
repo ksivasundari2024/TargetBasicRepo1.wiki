@@ -1,292 +1,414 @@
-# usmg-capgemini-migration-utilities
+# GitHub Utilities
 
-## Capgemini Migration Utilities Code Repositories
+A collection of Python utilities for managing GitHub repositories, teams, and permissions across organizations. These tools are designed to automate common GitHub administrative tasks and make bulk operations easier.
 
-### Index
-1. [Repository Migration Utility (`migration_repo_only.py`)](#1-repository-migration-utility-migration_repo_onlypy)
-2. [Branch Utility Script](#2-branch-utility-script)
-3. [GitHub Team Role Management Utility](#3-github-team-role-management-utility)
+## Table of Contents
 
----
+1. [Features](#features)
+2. [Prerequisites](#prerequisites)
+3. [Installation](#installation)
+4. [Usage](#usage)
+   - [Repository Migration](#repository-migration)
+   - [Team Migration](#team-migration)
+   - [Team Permission Management](#team-permission-management)
+   - [Branch Management](#branch-management)
+5. [Environment Variables](#environment-variables)
+6. [Notes](#notes)
+   - [Security Best Practices](#security-best-practices)
+   - [Logging and Error Handling](#logging-and-error-handling)
+   - [Migration Best Practices](#migration-best-practices)
+7. [Troubleshooting](#troubleshooting)
+8. [Contributing](#contributing)
+9. [License](#license)
 
-### 1. Repository Migration Utility (`migration_repo_only.py`)
+## Features
 
-This Python script facilitates the migration of repositories from one GitHub organization to another, including branch, tag, and topic management. It also manages GitHub teams, collaborators, and repository descriptions.
+1. **Repository Migration Utility** (`gh_migration_utility.py`)
+   - Migrate repositories between GitHub organizations
+   - Transfer repository contents and settings
+   - Preserve team permissions and topics
+   - Support for custom certificates and GitHub Enterprise instances
+   - Support for repository visibility settings (private/internal)
+   - Custom branch protection rules
+   - Repository description and settings migration
+   - Handles large repositories with pagination
+   - Preserves commit history and tags
 
-#### Prerequisites
+2. **Team Migration Utility** (`gh_team_migration.py`)
+   - Migrate teams between GitHub organizations
+   - Preserve team settings (description, privacy)
+   - Transfer team members with their roles (member/maintainer)
+   - Handle organization owners appropriately
+   - Generate detailed migration logs and summaries
+   - Support for nested team structures
+   - Maintains team hierarchies
+   - Handles team synchronization conflicts
 
-##### Software Requirements
-- Python 3.8 or later
-- The following Python libraries:
-  - `PyGithub`
-  - `argparse`
-  - `logging`
-  - Standard Python libraries (`os`, `csv`, `shutil`, `subprocess`, `stat`, `time`, `datetime`)
+   ### Features
 
-Install the required libraries by running:
+   - Migrates teams from source to target organization
+   - Preserves team roles (maintainer/member)
+   - Handles rate limiting automatically
+   - Provides detailed logging with color-coded output (INFO, WARNING, ERROR, SUCCESS)
+   - Validates user existence and organization membership
+   - Skips organization owners during team membership migration
+   - Generates migration summary in CSV format
+
+   ### Prerequisites
+
+   - GitHub Personal Access Tokens with appropriate permissions:
+     - Source organization token with `read:org` permission
+     - Target organization token with `admin:org` permission
+   - Users must be members of the target organization before they can be added to teams
+   - SSL certificates (if using GitHub Enterprise)
+
+   ### Usage
+
+   ```bash
+   python gh_team_migration.py -so "source-org" -to "target-org" -st "SOURCE_TOKEN" -dt "TARGET_TOKEN" [-sc "source.crt" -tc "target.crt"] [-o "output_dir"]
+   ```
+
+   ### Parameters
+
+   - `-so, --source-org`: Source organization name
+   - `-to, --target-org`: Target organization name
+   - `-st, --source-token`: GitHub token for source organization
+   - `-dt, --target-token`: GitHub token for target organization
+   - `-sc, --source-cert`: (Optional) SSL certificate for source GitHub Enterprise
+   - `-tc, --target-cert`: (Optional) SSL certificate for target GitHub Enterprise
+   - `-o, --output`: (Optional) Output directory for migration summary
+
+   ### Behavior
+
+   1. **Team Creation**:
+      - Creates teams in target organization if they don't exist
+      - Preserves existing teams if they already exist
+
+   2. **Member Migration**:
+      - Validates user existence on GitHub before migration
+      - Checks if users are members of target organization
+      - Skips organization owners automatically
+      - Preserves member roles (maintainer/member)
+      - Handles rate limits gracefully
+
+   3. **Error Handling**:
+      - Provides clear error messages for common issues
+      - Handles GitHub API rate limits automatically
+      - Generates detailed logs with status indicators
+
+   4. **Logging**:
+      - INFO: General process information
+      - WARNING: Non-critical issues (e.g., user not in org)
+      - ERROR: Critical issues that need attention
+      - SUCCESS: Successful operations
+
+   ### Common Issues and Solutions
+
+   1. **User Not Found**:
+      - Ensure the user exists on GitHub
+      - Check if username is spelled correctly
+
+   2. **Cannot Add User to Team**:
+      - Verify user is a member of the target organization
+      - Ensure user has accepted the organization invitation
+      - Check if user is an organization owner (will be skipped)
+
+   3. **Rate Limit Exceeded**:
+      - Script will automatically wait for rate limit reset
+      - No action needed
+
+   ### Output
+
+   The script generates a CSV file containing:
+   - Team name
+   - Migration status
+   - Error messages (if any)
+   - Timestamp
+
+   ### Best Practices
+
+   1. **Before Migration**:
+      - Ensure users are members of target organization
+      - Verify source and target tokens have correct permissions
+      - Test with a small team first
+
+   2. **During Migration**:
+      - Monitor the colored output for any warnings or errors
+      - Check if users need to accept organization invitations
+
+   3. **After Migration**:
+      - Review the migration summary CSV
+      - Verify team memberships in target organization
+      - Check team permissions are correctly set
+
+3. **Team Permission Utility** (`gh_util_add_team_permission.py`)
+   - Manage team roles and permissions
+   - Support for bulk permission updates
+   - Flexible permission levels (admin, maintain, write, triage, read)
+   - Validates existing permissions
+   - Handles permission inheritance
+   - Supports repository-specific overrides
+
+4. **Branch Management Utility** (`gh_util_branch_rename.py`)
+   - Rename branches across repositories
+   - Update default branch settings
+   - Support for bulk branch operations
+   - Preserve branch protection rules
+   - Updates pull request targets
+   - Handles branch dependencies
+   - Updates workflow files
+
+## Prerequisites
+
+1. Python 3.8 or later
+2. Required Python packages (install via `pip install -r requirements.txt`):
+   ```
+   requests>=2.32.3
+   PyGithub>=2.4.0
+   cryptography>=43.0.3
+   cffi>=1.17.1
+   PyJWT>=2.9.0
+   PyNaCl>=1.5.0
+   urllib3>=2.2.3
+   ```
+3. GitHub Personal Access Tokens with appropriate scopes:
+   - `repo` (Full control of repositories)
+   - `admin:org` (Full control of orgs and teams)
+   - `delete_repo` (Delete repositories)
+   - `workflow` (Update workflow files)
+
+## Installation
+
+1. Clone this repository:
+   ```bash
+   git clone https://github.com/your-org/github-utilities.git
+   cd github-utilities
+   ```
+
+2. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+3. Verify installation:
+   ```bash
+   python -c "import requests, github, cryptography"
+   ```
+
+## Usage
+
+### Repository Migration
+
+1. Create an input file (e.g., `repo_test.txt`) with repository mappings:
+   ```
+   # Format: source-org/repo::target-org/repo::topics
+   source-org/repo1::target-org/repo1::topic1,topic2
+   source-org/repo2::target-org/repo2::topic3,topic4
+   ```
+
+2. Run the repository migration script:
+   ```bash
+   python scripts/gh_migration_utility.py \
+     -r in/repo_test.txt \
+     -st SOURCE_TOKEN_ENV \
+     -dt TARGET_TOKEN_ENV \
+     -sc path/to/source_cert.crt \
+     -tc path/to/target_cert.crt \
+     -o output
+   ```
+
+### Team Migration
+
+Run the team migration script to transfer teams and their members:
 ```bash
-pip install PyGithub
+python scripts/gh_team_migration.py \
+  -so source-org \
+  -to target-org \
+  -st SOURCE_TOKEN_ENV \
+  -dt TARGET_TOKEN_ENV \
+  -sc path/to/source_cert.crt \
+  -tc path/to/target_cert.crt \
+  -o output
 ```
 
-##### Using `requirements.txt` to Install Packages
-Example `requirements.txt` file (modify packages as needed):
-```
-certifi==2024.8.30
-cffi==1.17.1
-charset-normalizer==3.4.0
-cryptography==43.0.3
-Deprecated==1.2.14
-idna==3.10
-pycparser==2.22
-PyGithub==2.4.0
-PyJWT==2.9.0
-PyNaCl==1.5.0
-requests==2.32.3
-typing_extensions==4.12.2
-urllib3==2.2.3
-wrapt==1.16.0
-```
-Install the libraries:
+Optional parameters:
+- `-t TEAM1,TEAM2`: Migrate specific teams only
+- `-o output_folder`: Specify output folder for logs (default: ./output)
+- `-d`: Dry run mode (validate without making changes)
+- `-v`: Verbose output for debugging
+
+### Team Permission Management
+
+Manage team permissions across repositories:
 ```bash
-pip install -r requirements.txt
+python scripts/gh_util_add_team_permission.py \
+  -r input/teams.csv \
+  -t GH_TOKEN_ENV \
+  -c path/to/cert.crt \
+  -o output
 ```
 
-##### Input File Format
-The script expects a semicolon (`;`)-delimited input file. Each line in the file should follow this format:
+Input file format (`teams.csv`):
 ```
-<source_repo_name>;<target_repo_name>;<team_topic_name>
+# Format: org/repo;team1=permission1,team2=permission2
+org/repo;team1=admin,team2=write
+org/repo2;team3=maintain
+
+# Available permissions:
+# - admin: Full access
+# - maintain: Maintain access without security options
+# - write: Read/write access
+# - triage: Read/triage access
+# - read: Read-only access
 ```
-Example:
-```
-Source-repo1;Target-repo1_to_be_migrated;team_topic1<,team_topic2>
-Source-repo2;Target-repo2_to_be_migrated;team_topic2<,team_topic3>
-```
 
-##### Environment Variables
-Set the following environment variables:
-- `CIGNA_GITHUB_TOKEN`: Token for accessing the source GitHub organization.
-- `ZILVERTON_GITHUB_TOKEN`: Token for accessing the target GitHub organization.
+### Branch Management
 
-##### Certificates Environment Variables
-- `CIGNA_CERT_PATH`: Path to the source organization certificate (e.g., `C:/00_Projects/CERTs/CignaA1RootCA.crt`).
-- `ZILVERTON_CERT_PATH`: Path to the target organization certificate (e.g., `C:/00_Projects/CERTs/ZscalerRootCA.crt`).
-
-#### Setup
-1. Clone or download this repository to your local machine.
-2. Ensure the input file is prepared as per the format described above.
-3. Update the script with your organization names, base URLs, and certificate paths if needed.
-
-#### Usage
-
-##### Running the Script
-Run the script using:
+Rename branches and update default branch settings:
 ```bash
-python migration_repo_only.py -r <path_to_input_file> -o <path_to_output_folder>
+python scripts/gh_util_branch_rename.py \
+  -r input/branches.csv \
+  -t GH_TOKEN_ENV \
+  -c path/to/cert.crt \
+  -o output
 ```
 
-###### Arguments:
-- `-r` or `--repo_file`: Path to the input file containing repository details.
-- `-o` or `--output_folder`: Path to the folder where logs and summary files will be saved (default: `./output`).
+Input file format (`branches.csv`):
+```
+# Format: org/repo;old_branch=new_branch;default_branch
+org/repo;master=main;main
+org/repo2;develop=development;development
 
-###### Example:
+# Notes:
+# - Leave default_branch empty to keep current default
+# - Use comma for multiple branch renames
+# - Example: org/repo;master=main,dev=develop;main
+```
+
+## Environment Variables
+
+Configure these environment variables:
+
+1. **GitHub Tokens**:
+   - Source token (e.g., `GH_SOURCE_TOKEN`)
+   - Target token (e.g., `GH_TARGET_TOKEN`)
+
+2. **Certificate Paths** (for GitHub Enterprise):
+   - Source certificate path
+   - Target certificate path
+
+Example PowerShell setup:
+```powershell
+# Set tokens
+$env:GH_SOURCE_TOKEN = "your_source_token"
+$env:GH_TARGET_TOKEN = "your_target_token"
+
+# Set cert paths (if using GitHub Enterprise)
+$env:SOURCE_CERT_PATH = "C:\certs\source.crt"
+$env:TARGET_CERT_PATH = "C:\certs\target.crt"
+```
+
+## Notes
+
+### Security Best Practices
+- Store GitHub tokens securely using environment variables
+- Never commit tokens to version control
+- Use certificates for GitHub Enterprise instances
+- Ensure tokens have required scopes
+- Regularly rotate tokens
+- Use organization-wide settings for consistent security
+- Implement IP allowlists if available
+- Monitor token usage and audit logs
+- Use fine-grained tokens when possible
+
+### Logging and Error Handling
+- All utilities generate detailed logs in the output directory
+- Migration status CSV files track progress
+- Comprehensive error handling with detailed messages
+- Input validation and network error handling
+- Rate limit handling and automatic retries
+- Structured logging format for easy parsing
+- Error categorization and reporting
+- Automatic log rotation
+
+### Migration Best Practices
+- Test migrations with a small subset first
+- Verify team permissions after migration
+- Keep track of migration logs for auditing
+- Ensure proper network access to GitHub instances
+- Back up important data before migration
+- Plan for rollback scenarios
+- Consider rate limits when migrating large repositories
+- Schedule migrations during off-peak hours
+- Document all migration decisions
+- Communicate changes to affected teams
+- Validate results after migration
+- Monitor system resources during migration
+
+## Troubleshooting
+
+### Common Issues
+
+1. **Rate Limit Exceeded**
+   - Error: `API rate limit exceeded`
+   - Solution: Wait for rate limit reset or use a token with higher limits
+   - Prevention: Use conditional requests, implement rate limiting
+
+2. **Permission Denied**
+   - Error: `404 Not Found` or `403 Forbidden`
+   - Solution: Verify token scopes and permissions
+   - Check: `curl -H "Authorization: token YOUR_TOKEN" https://api.github.com/user`
+
+3. **Certificate Issues**
+   - Error: `SSL: CERTIFICATE_VERIFY_FAILED`
+   - Solution: Verify certificate path and validity
+   - Check: `openssl verify -CAfile path/to/cert.crt`
+
+4. **Network Problems**
+   - Error: `Connection refused` or timeouts
+   - Solution: Check network connectivity and proxy settings
+   - Use: `-v` flag for verbose output
+
+5. **Input File Format**
+   - Error: `Invalid input format`
+   - Solution: Verify input file follows correct format
+   - Use: Sample templates provided above
+
+### Debug Mode
+
+Add `-v` or `--verbose` flag for detailed logging:
 ```bash
-python migration_repo_only.py -r ./repos_to_migrate.txt -o ./migration_output
+python script.py -v [other_options]
 ```
 
-##### Outputs
-- **Log File**: Captures all actions and errors during the migration.
-- **Summary CSV**: Details the migration status for each repository.
+### Getting Help
 
-#### Key Features
-- **Repository Migration**:
-  - Clones repositories from the source organization.
-  - Pushes branches and tags to the target organization.
-- **Team and Collaborator Management**:
-  - Adds a specified team with the required permissions.
-  - Removes the current user as a collaborator.
-- **Branch Management**:
-  - Sets a specified branch as the default.
-- **Topic Management**:
-  - Adds topics to the migrated repository.
-- **Description Migration**:
-  - Migrates descriptions from the source to the target repository.
-
-#### Error Handling
-- Logs errors and skips repositories with issues.
-
-#### Troubleshooting
-1. **Environment Variables Not Set**: Ensure `CIGNA_GITHUB_TOKEN` and `ZILVERTON_GITHUB_TOKEN` are set.
-2. **Certificate Errors**: Update `CIGNA_CERT_PATH` and `ZILVERTON_CERT_PATH`.
-3. **Git Errors**: Ensure `git` is installed and added to the system PATH.
-
----
-
-### 2. Branch Utility Script
-
-This Python script manages branch renaming and default branch configuration for repositories on GitHub. It processes a list of repositories from an input file, validates SSL certificates, and provides comprehensive logging.
-
-#### Features
-
-- Rename branches in GitHub repositories.
-- Set the default branch for repositories.
-- SSL certificate validation for secure API interactions.
-- Input validation for repository and branch details.
-- Comprehensive logging of operations and errors.
-
-#### Prerequisites
-
-##### Software Requirements
-- Python 3.8 or later
-- Required Python Libraries:
-  - `requests`
-  - `argparse`
-  - `logging`
-  - Standard Python libraries (`os`, `datetime`)
-
-Install dependencies:
+Run any script with `-h` for help:
 ```bash
-pip install requests
+python script.py -h
 ```
 
-##### Environment Variables
+## Contributing
 
-Set the following environment variables:
-- `ZILVERTON_GITHUB_TOKEN`: Personal access token for GitHub API authentication.
-- `ZILVERTON_CERT_PATH`: Path to the SSL certificate for GitHub API validation.
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
 
-##### Input File Format
+### Development Setup
 
-The script expects a semicolon (`;`)-delimited input file in this format:
-```
-<repo_name>;<branch_mapping>;<default_branch>
-```
-- `repo_name`: Full repository name (e.g., `org/repo`).
-- `branch_mapping`: Comma-separated list of branch renaming rules (`<old_branch>=<new_branch>`).
-- `default_branch`: The branch to set as default.
+1. Set up pre-commit hooks:
+   ```bash
+   pip install pre-commit
+   pre-commit install
+   ```
 
-###### Example:
-```
-org/repo1;master=main,dev2=develop;main
-org/repo2;feature=feature-renamed;develop
-```
+2. Run tests:
+   ```bash
+   python -m pytest tests/
+   ```
 
-#### Usage
+## License
 
-##### Running the Script
-```bash
-python branch_utility.py -r <input_file_path> -o <output_folder>
-```
-
-###### Arguments:
-- `-r` or `--repo_file`: Path to the input file containing repository details.
-- `-o` or `--output_folder`: Path to the folder for logs and summary files (default: `./output`).
-
-###### Example Command:
-```bash
-python branch_utility.py -r ./repos.csv -o ./output
-```
-
-##### Outputs
-- **Log File**: Captures all actions and errors during the process.
-- **Summary CSV**: Reports branch renaming and default branch updates.
-
-#### Key Workflow
-
-1. Load repository details from the input file.
-2. Validate repository details and branch mappings.
-3. Rename branches using the GitHub API.
-4. Set the specified branch as default.
-5. Log results for each operation.
-
-#### Troubleshooting
-1. **Environment Variables Missing**: Ensure `ZILVERTON_GITHUB_TOKEN` and `ZILVERTON_CERT_PATH` are set.
-2. **SSL Errors**: Verify the certificate path.
-3. **Malformed Input File**: Check the file format.
-4. **Permission Issues**: Ensure the GitHub token has sufficient permissions.
-
----
-
-### 3. GitHub Team Role Management Utility
-
-This utility automates the process of assigning or updating roles for GitHub teams on repositories. It integrates with the GitHub API and handles tasks like fetching organization teams, checking repository permissions, and assigning roles.
-
-#### Features
-- Assign roles (`admin`, `maintain`, `push`, or `pull`) to GitHub teams for repositories.
-- Fetch all teams in an organization (supports pagination).
-- Check and update team permissions on repositories.
-- Handles GitHub API rate limits automatically.
-- Logs operations and errors for debugging.
-
-#### Prerequisites
-
-##### Required Environment Variables:
-1. `ZILVERTON_GITHUB_TOKEN`: GitHub Personal Access Token with the required scopes (e.g., `admin:org`, `repo`).
-2. `ZILVERTON_CERT_PATH`: Path to the SSL certificate for secure API communication (if required).
-
-##### Required Python Libraries:
-Install the required libraries using:
-```bash
-pip install requests
-```
-
-#### Usage
-
-##### 1. Input File Format
-The input file should be a `CSV` file with the following format:
-```
-<org_name>/<repo_name>;<team1>=<role1>,<team2>=<role2>
-```
-- **Example File (`repos.csv`)**:
-  ```
-  my-org/my-repo1;team1=admin,team2=pull
-  my-org/my-repo2;team3=push
-  ```
-
-##### 2. Command-Line Arguments
-Run the script with the following arguments:
-```bash
-python script.py -r <path_to_input_file> -o <output_directory>
-```
-- **Arguments**:
-  - `-r` or `--repo_file`: Path to the input CSV file (required).
-  - `-o` or `--output_folder`: Path to save log files and summaries (default: `./output`).
-
-##### 3. Example Usage
-```bash
-python script.py -r repos.csv -o ./output
-```
-
-#### How It Works
-
-##### Main Workflow:
-1. **Load Input File**: Reads repository and team-role mappings from the input file.
-2. **Fetch Teams**: Retrieves all teams in the organization (handles pagination).
-3. **Check Permissions**: Verifies if the specified role is already assigned to the team.
-4. **Assign or Update Role**: Adds or updates the role for the team on the repository using the GitHub API.
-5. **Log Results**: Logs success or error messages for each operation.
-
-##### Log Files:
-- **Migration Summary**: Saved in the output directory as `Add_Team_STATUS_<timestamp>.csv`.
-- **Detailed Logs**: Saved in the output directory as `LOG_<timestamp>.log`.
-
-#### Example Log Output
-**Success Message:**
-```
-SUCCESS: Assigned 'admin' role to team 'team1' on repository 'my-org/my-repo1'.
-```
-
-**Error Message:**
-```
-ERROR: Team 'team2' does not exist in the organization.
-```
-
-#### Error Handling
-- **Invalid Repository/Team Format**: Validates input and logs errors for malformed entries.
-- **Rate Limit Exceeded**: Automatically retries after sleeping until the reset time.
-- **Network Issues**: Logs and raises exceptions for failed API calls.
-
-#### License
-This utility is open-source and can be modified to suit your needs.
-
-#### Contact
-For issues or feature requests, please contact Capgemini.
+[Insert your license information here]

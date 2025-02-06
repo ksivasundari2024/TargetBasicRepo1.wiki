@@ -7,7 +7,7 @@ from github import Github
 from github import GithubException
 
 # repository input file delimiter 
-INPUT_FILE_DELIMITER = ";"  
+INPUT_FILE_DELIMITER = "::"  
 
 # GitHub API base URL 
 GITHUB_BASE_API_URL = "https://api.github.com"

@@ -46,7 +46,7 @@ def create_or_update_repo(gh_target,org_repo_name):
         try:
             org_name, repo_name = extract_org_and_repo(org_repo_name)
             log_and_print(f"...Creating repository '{repo_name}' under organization '{org_name}'...")
-            repo = gh_target.get_organization(org_name).create_repo(repo_name, private=False, visibility="internal") 
+            repo = gh_target.get_organization(org_name).create_repo(repo_name, private=False, visibility="private") 
             # repo = gh_target.create_repo(f"{org_name}/{repo_name}", private=False, visibility="internal") 
             log_and_print(f"***Repository '{repo.name}' created successfully.","success")
             return repo
@@ -337,18 +337,29 @@ def main():
     
     ### Retrieve GitHub tokens from the specified environment variables
     source_token = os.getenv(args.source_token_env)
+    if not source_token:
+        raise ValueError(f"Environment variable '{args.source_token_env}' not set or empty")
+    
     destination_token = os.getenv(args.target_token_env)
-    ### Retrieve certificate path from the specified environment variables
+    if not destination_token:
+        raise ValueError(f"Environment variable '{args.target_token_env}' not set or empty")
+
+    ### Retrieve certificate paths
     SOURCE_CERT_PATH = args.source_cert_path
     TARGET_CERT_PATH = args.target_cert_path
+
     ### Initialize PyGitHub clients
     if not SOURCE_CERT_PATH:
-        raise ValueError("SOURCE_CERT_PATH environment variable not set.")
-    gh_source = Github(base_url=f"{GH_SOURCE_BASE_API_URL}", auth=Auth.Token(source_token), verify=SOURCE_CERT_PATH)
-
+        raise ValueError("Source certificate path not provided")
     if not TARGET_CERT_PATH:
-        raise ValueError("TARGET_CERT_PATH environment variable not set.")
-    gh_target = Github(base_url=f"{GH_TARGET_BASE_API_URL}", auth=Auth.Token(destination_token), verify=TARGET_CERT_PATH)
+        raise ValueError("Target certificate path not provided")
+
+    try:
+        gh_source = Github(base_url=f"{GH_SOURCE_BASE_API_URL}", auth=Auth.Token(str(source_token)), verify=SOURCE_CERT_PATH)
+        gh_target = Github(base_url=f"{GH_TARGET_BASE_API_URL}", auth=Auth.Token(str(destination_token)), verify=TARGET_CERT_PATH)
+    except Exception as e:
+        log_and_print(f"Error initializing GitHub clients: {str(e)}", "error")
+        raise
 
     ### Log file name 
     migration_log_file = f"{output_log_folder}/LOG_{base_filename}_{current_datetime}.log"
@@ -447,15 +458,16 @@ def main():
 if __name__ == "__main__":
     ### Source GH Base GitHub URL
     GH_SOURCE_BASE_URL = "https://github.com"
-    GH_SOURCE_BASE_API_URL = f"{GH_SOURCE_BASE_URL}/api/v3"
+    # GH_SOURCE_BASE_API_URL = f"{GH_SOURCE_BASE_URL}/api/v3"
+    GH_SOURCE_BASE_API_URL = "https://api.github.com"
     ### Target GH Base GitHub URL
     GH_TARGET_BASE_URL = "https://github.com"
     GH_TARGET_BASE_API_URL = "https://api.github.com"
 
     ### Specific hardcoded values to be cleaned up 
     TARGET_DEFAULT_BRANCH_NAME = "develop"
-    GH_COMMOM_TOPIC_NAMES = "mto-devops"
-    GH_COMMON_TEAM_NAME = "O_GTHB_GOVTDEVOPS-OWNERS"
+    GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
+    GH_COMMON_TEAM_NAME = "T-team-1"
     GH_TEAM_PERMISSION = "admin"
 
     ### repository input file delimiter 
