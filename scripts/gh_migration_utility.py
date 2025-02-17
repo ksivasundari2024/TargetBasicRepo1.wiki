@@ -35,36 +35,24 @@ def load_repositories_from_file(repo_file_path):
         log_and_print(f"...Error reading the file {repo_file_path}: {e}","error")
     return repos
 
-def create_or_update_repo(gh_target, org_repo_name):
+def create_or_update_repo(gh_target,org_repo_name):
     try:
         log_and_print(f"...Creating Target Repository '{org_repo_name}' ...")
-        org_name, repo_name = extract_org_and_repo(org_repo_name)
-        
+        # repo = gh_target.get_organization(org_name).get_repo(repo_name)
+        repo = gh_target.get_repo(f"{org_repo_name}")
+        log_and_print(f"...Repository '{org_repo_name}' already exists. Updating...")
+        return repo
+    except Exception:
         try:
-            # First try to get the existing repo
-            org = gh_target.get_organization(org_name)
-            repo = org.get_repo(repo_name)
-            log_and_print(f"...Repository '{org_repo_name}' already exists. Updating...")
+            org_name, repo_name = extract_org_and_repo(org_repo_name)
+            log_and_print(f"...Creating repository '{repo_name}' under organization '{org_name}'...")
+            repo = gh_target.get_organization(org_name).create_repo(repo_name, private=False, visibility="private") 
+            # repo = gh_target.create_repo(f"{org_name}/{repo_name}", private=False, visibility="internal") 
+            log_and_print(f"***Repository '{repo.name}' created successfully.","success")
             return repo
         except Exception as e:
-            log_and_print(f"...Repository not found, creating new one: {str(e)}")
-            # If repo doesn't exist, create it
-            log_and_print(f"...Creating repository '{repo_name}' under organization '{org_name}'...")
-            org = gh_target.get_organization(org_name)
-            
-            # Create repository with minimal settings first
-            repo = org.create_repo(
-                name=repo_name,
-                private=True,
-                auto_init=True,
-                description="Repository created by migration script"
-            )
-            
-            log_and_print(f"***Repository '{repo.name}' created successfully.", "success")
-            return repo
-    except Exception as e:
-        log_and_print(f"...Error while managing repository '{org_repo_name}': {str(e)}", "error")
-        return None
+            log_and_print(f"...Error while creating repository '{repo_name}' failed at org:'{org_name}': {e}","error")
+            return None
 
 def push_branches_and_tags(local_repo_path, push_url):
     try:
@@ -415,37 +403,29 @@ def main():
         time.sleep(3)
 
         try:
-            ### Clone using the source organization with authentication
-            clone_url = f'https://{source_token}@github.com/{source_org_repo_name}.git'
+            ### Clone using the source organization
             log_and_print(f"...Cloning the source repository [{source_org_repo_name}] as a mirror to target repo '{target_org_repo_name}'...")
-            clone_result = subprocess.run(
-                ['git', 'clone', '--mirror', clone_url, local_repo_path],
-                check=True,
-                capture_output=True,
-                text=True
-            )
-            log_and_print(f"...Clone successful: {clone_result.stdout}")
-            
+            cloneresut = subprocess.run(['git', 'clone', '--mirror', f'{GH_SOURCE_BASE_URL}/{source_org_repo_name}.git', local_repo_path], check=True)
             target_repo = create_or_update_repo(gh_target,target_org_repo_name)
             mig_status = None
             if target_repo:
                 mig_status = push_branches_and_tags(local_repo_path, target_repo.clone_url)
                 if mig_status == 'success':
-                    log_and_print("...Repository code, branches and tags pushed successfully to the target ...")
+                    log_and_print("...Repository code , branches and tags pushed successfully to the target ...")
                 else:
-                    log_and_print("...Error while pushing code, branches and tags to the target ...","error")
+                    log_and_print("...Error while Pushing code , branches and tags to the target ...","error")
                 ### Cleanup local directory after migration
                 cleanup_local_directory(local_repo_path)
             else:
-                log_and_print(f"...ERROR - Repository '{target_org_repo_name}' could not be created or updated. Please check and rerun")
+                log_and_print(f"...ERROR - Repository '{target_org_repo_name}' could not be created or updated.please check and rerun")
                 continue  ### Skip to the next repo
         except subprocess.CalledProcessError as e:
             log_and_print(f"...Error during git clone: {e}...","error")
-            if hasattr(e, 'stderr'):
-                log_and_print(f"...Cloning error output: {e.stderr}","error")
+            log_and_print(f"...Cloning output::: {cloneresut.stderr} ","error")
             continue  ### Skip to the next repo
         except Exception as e:
             log_and_print(f"...Error while migrating repository '{source_org_repo_name}': {e}...","error")
+
             
         ###-----------------------------------------------
 

@@ -1,6 +1,6 @@
-# # Input directory
-# /input/
-# input/
+# Input directory
+/input/
+input/
 
 # Output directory
 /output/
