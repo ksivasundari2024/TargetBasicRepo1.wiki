@@ -94,8 +94,8 @@ def write_migration_summary(migration_summary_file_path,source_github_repo_name,
 
 ### Clean up local cloned directory 
 def cleanup_local_directory(directory_path):
-    if os.path.exists(directory_path):
-        log_and_print(f"...Cleaning up local directory: {directory_path}")
+    if os.path.exists(directory_path) and 'repos' in directory_path:  # Only clean directories in repos folder
+        log_and_print(f"...Cleaning up local repository directory: {directory_path}")
         try:
             for root, dirs, files in os.walk(directory_path, topdown=False):
                 for name in files:
