@@ -20,22 +20,28 @@ def load_repositories_from_file(repo_file_path):
     return repos
 
 # Migrate descriptions from source and destination github rep 
-def migrate_repository_descriptions(source_repo,target_repo, gh_source_obj, gh_destination_obj):
+def migrate_repository_descriptions(source_repo,target_repo, gh_source, gh_destination_obj):
     log_and_print(f"...Description migration from source repo '{source_repo}' to target repo '{target_repo}' ")
     # Get the current date and time, and format it
     migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
-    migrated_datetime = MIG_DATE
+    migrated_datetime = MIG_DATE    # overrride specific hardcoded date 
+    s_description = ""
     try:
-        # Fetch source repository
-        source_repo = gh_source_obj.get_repo(source_repo)
-        s_description = source_repo.description or " "
-        log_and_print(f"...Source Repo description ['{s_description}']")
-
+        try:
+            # Fetch source repository
+            repo_obj = gh_source_obj.get_repo(source_repo)
+            # repo_obj = gl_source.projects.get('36502') # for gitlab 
+            print(f"***************** s_description :[{s_description}] ")
+            s_description = repo_obj.description or " "
+            log_and_print(f"...Source Repo description ['{s_description}']")
+        except Exception as ee:
+            log_and_print(f"...Error while getting Description : {ee} ","error")
+        print(f"***************** s_description :[{s_description}] ")
         # Fetch destination repository
         dest_repo = gh_destination_obj.get_repo(target_repo)
         # Append target repo description with Migration date 
         t_description = f"{s_description} - (Date Migrated: {migrated_datetime})"
-
+        log_and_print(f"...t_description :[{t_description}] ")
         # Update the repository description in the destination
         dest_repo.edit(description=t_description)
         log_and_print(f"...Successfully updated description ['{t_description}'] to {target_repo}")
@@ -96,6 +102,7 @@ def main():
     # Retrieve certificate path from the specified environment variables
     SOURCE_CERT_PATH = args.source_cert_path
     TARGET_CERT_PATH = args.target_cert_path
+    
     # Initialize PyGitHub clients
     if not SOURCE_CERT_PATH:
         raise ValueError("SOURCE_CERT_PATH environment variable not set.")
