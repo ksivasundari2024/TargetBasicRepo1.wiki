@@ -49,6 +49,12 @@ def migrate_repository_descriptions(source_repo, target_repo, gh_source, gh_dest
             base_desc = existing_desc.split("(Date Migrated:")[0].strip()
             # Extract existing migration dates
             existing_dates = existing_desc[existing_desc.find("(Date Migrated:"):]
+            
+            # Check if current date already exists in the migration dates
+            if current_migrated_datetime in existing_dates:
+                log_and_print(f"...Current date {current_migrated_datetime} already exists in migration dates, skipping append")
+                return
+                
             # Remove the closing parenthesis for appending
             if existing_dates.endswith(")"):
                 existing_dates = existing_dates[:-1]
