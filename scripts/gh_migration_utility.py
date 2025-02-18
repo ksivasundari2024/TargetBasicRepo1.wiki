@@ -94,8 +94,8 @@ def write_migration_summary(migration_summary_file_path,source_github_repo_name,
 
 ### Clean up local cloned directory 
 def cleanup_local_directory(directory_path):
-    if os.path.exists(directory_path):
-        log_and_print(f"...Cleaning up local directory: {directory_path}")
+    if os.path.exists(directory_path) and 'repos' in directory_path:  # Only clean directories in repos folder
+        log_and_print(f"...Cleaning up local repository directory: {directory_path}")
         try:
             for root, dirs, files in os.walk(directory_path, topdown=False):
                 for name in files:
@@ -186,40 +186,19 @@ def manage_team_and_user(gh_target,org_repo_name, github_team, permission , user
     
     return t_status , u_status
 
-### Checks if the specified branch exists in the repository. If it exists, set as a default branch.
-def set_default_branch(gh_target,org_repo_name, branch_name,source_default_branch):
-    ### Get the repository object
-    try:
-        ### Get repository
-        # repo = gh_target.get_organization(org_name).get_repo(repo_name)
-        repo = gh_target.get_repo(f"{org_repo_name}")
-        ### Check if the branch exists
-        if branch_name not in [branch.name for branch in repo.get_branches()]:
-            log_and_print(f"...Branch '{branch_name}' does not exist in repository '{org_repo_name}'.", "info")
-            log_and_print(f"...So setting branch '{source_default_branch}' as default in target repo '{org_repo_name}'.", "info")
-            repo.edit(default_branch=source_default_branch)
-            return "branch_not_found"
-        ### Set the default branch
-        log_and_print(f"...Setting Branch '{branch_name}' as default branch in target repository '{org_repo_name}'.", "info")
-        repo.edit(default_branch=branch_name)
-        log_and_print(f"...Successfully set '{branch_name}' as a default branch at for repository '{org_repo_name}'.", "success")
-        return "success"
-    except Exception as e:
-        log_and_print(f"Error: while setting set '{branch_name}' as a default branch at for repository '{org_repo_name} ::: {str(e)}", "error")
-        return "failed"
-    
 ### Adds a topic to the repository. If the topic already exists, it will not be added again.
 def add_topics_to_repo(gh_target,org_repo_name, topics):
     try:
-        log_and_print(f"...Adding topics '{topics} to repo {org_repo_name}...")
+        log_and_print(f"...Adding topics '{topics}' to repo {org_repo_name}...")
         ### Get the repository
         repo = gh_target.get_repo(f"{org_repo_name}")
         ### Get the current topics of the repository
         current_topics = repo.get_topics()
 
-        ### Split the comma-separated topics string into a list and remove extra spaces
-        new_topics = [topic.strip() for topic in topics.split(',')]
-        log_and_print(f"...New topics to be added : {new_topics}")
+        ### Split the comma-separated topics string into a list and remove extra spaces and empty topics
+        new_topics = [topic.strip() for topic in topics.split(',') if topic.strip()]
+        log_and_print(f"...New topics to be added: {new_topics}")
+        
         ### Add the new topics if they're not already present
         updated = False
         for topic in new_topics:
@@ -230,7 +209,7 @@ def add_topics_to_repo(gh_target,org_repo_name, topics):
         if updated:
             repo.replace_topics(current_topics)
             log_and_print(f"...Topics '{', '.join(new_topics)}' have been added to the repository.","success")
-            return "succes"
+            return "success"
         else:
             log_and_print(f"...All specified topics are already present in the repository.","success")
             return "no-action"
@@ -238,6 +217,77 @@ def add_topics_to_repo(gh_target,org_repo_name, topics):
         log_and_print(f"...Error adding topic to repository: {str(e)}","error")
         return "failed"
 
+### Migrate descriptions from source and destination github rep 
+def migrate_repository_descriptions(source_repo,target_repo, gh_source_obj, gh_destination_obj):
+    log_and_print(f"...Description migration from source repo '{source_repo}' to target repo '{target_repo}' ")
+    ### Get the current date and time, and format it
+    migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
+    try:
+        ### Fetch source repository
+        source_repo = gh_source_obj.get_repo(source_repo)
+        s_description = source_repo.description or " "
+        log_and_print(f"...Source Repo description ['{s_description}']")
+
+        ### Fetch destination repository
+        dest_repo = gh_destination_obj.get_repo(target_repo)
+        ### Append target repo description with Migration date - limit to 300 chars
+        t_description = f"{s_description} - (Date Migrated: {migrated_datetime})"[:300]
+
+        ### Update the repository description in the destination
+        dest_repo.edit(description=t_description)
+        log_and_print(f"...Successfully updated description ['{t_description}'] to {target_repo}")
+        
+    except Exception as e:
+        log_and_print(f"...ERROR: Failed to update description for source: {source_repo} -> destination: {target_repo}: Error: [{e}]...","error")
+
+### Checks if the specified branch exists in the repository. If it exists, set as a default branch.
+def set_default_branch(gh_target,org_repo_name, branch_name,source_default_branch):
+    ### Get the repository object
+    try:
+        ### Get repository
+        repo = gh_target.get_repo(f"{org_repo_name}")
+        ### Check if the branch exists
+        try:
+            branches = [branch.name for branch in repo.get_branches()]
+            if branch_name not in branches:
+                log_and_print(f"...Branch '{branch_name}' does not exist in repository '{org_repo_name}'.", "info")
+                if source_default_branch in branches:
+                    log_and_print(f"...Setting branch '{source_default_branch}' as default in target repo '{org_repo_name}'.", "info")
+                    repo.edit(default_branch=source_default_branch)
+                    return "branch_not_found_using_source"
+                else:
+                    log_and_print(f"...Neither '{branch_name}' nor '{source_default_branch}' exist. Using first available branch.", "info")
+                    if branches:
+                        repo.edit(default_branch=branches[0])
+                        return "using_first_branch"
+                    return "no_branches"
+            ### Set the default branch
+            log_and_print(f"...Setting Branch '{branch_name}' as default branch in target repository '{org_repo_name}'.", "info")
+            repo.edit(default_branch=branch_name)
+            log_and_print(f"...Successfully set '{branch_name}' as a default branch for repository '{org_repo_name}'.", "success")
+            return "success"
+        except Exception as branch_error:
+            log_and_print(f"Error while setting branch: {str(branch_error)}", "error")
+            return "branch_error"
+    except Exception as e:
+        log_and_print(f"Error accessing repository: {str(e)}", "error")
+        return "failed"
+
+### Get topics from a repository on GHES
+def get_repo_topics(gh_sourcec, repo_name: str) -> str:
+    log_and_print(f"...Getting Topics from repo - {repo_name}")
+    try:
+        repo = gh_sourcec.get_repo(repo_name)
+        # Get topics (returns a list of topics)
+        topics = repo.get_topics()
+        # Convert the list of topics to a comma-separated string
+        topics_csv = ", ".join(topics)
+        log_and_print(f"...Topics at {repo_name} are [[[ {topics_csv} ]]] ")
+        return topics_csv
+    except GithubException as e:
+        log_and_print(f"...Error fetching topics for {repo_name} : {e}")
+        return ""  # Return an empty string in case of error
+    
 def get_default_branch(gh_source,full_source_repo_name):
     log_and_print(f"...Get source default branch name - {full_source_repo_name} : ")
     source_repo_obj = gh_source.get_repo(f"{full_source_repo_name}")
@@ -263,45 +313,6 @@ def log_and_print(message, log_level='info'):
         logging.info(f": {message}")
         print(f"{log_datetime}: {message}") ### Print the message to the console with the formatted datetime
     
-### Migrate descriptions from source and destination github rep 
-def migrate_repository_descriptions(source_repo,target_repo, gh_source_obj, gh_destination_obj):
-    log_and_print(f"...Description migration from source repo '{source_repo}' to target repo '{target_repo}' ")
-    ### Get the current date and time, and format it
-    migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
-    try:
-        ### Fetch source repository
-        source_repo = gh_source_obj.get_repo(source_repo)
-        s_description = source_repo.description or " "
-        log_and_print(f"...Source Repo description ['{s_description}']")
-
-        ### Fetch destination repository
-        dest_repo = gh_destination_obj.get_repo(target_repo)
-        ### Append target repo description with Migration date 
-        t_description = f"{s_description} - (Date Migrated: {migrated_datetime})"
-
-        ### Update the repository description in the destination
-        dest_repo.edit(description=t_description)
-        log_and_print(f"...Successfully updated description ['{t_description}'] to {target_repo}")
-        
-    except Exception as e:
-        log_and_print(f"...ERROR: Failed to update description for source: {source_repo} -> destination: {target_repo}: Error: [{e}]...","error")
-
-# Function to get topics from a repository on GHES
-def get_repo_topics(gh_sourcec, repo_name: str) -> str:
-    log_and_print(f"...Getting Topics from repo - {repo_name}")
-    try:
-        repo = gh_sourcec.get_repo(repo_name)
-        # Get topics (returns a list of topics)
-        topics = repo.get_topics()
-        # Convert the list of topics to a comma-separated string
-        topics_csv = ", ".join(topics)
-        log_and_print(f"...Topics at {repo_name} are [[[ {topics_csv} ]]] ")
-        return topics_csv
-    except GithubException as e:
-        log_and_print(f"...Error fetching topics for {repo_name} : {e}")
-        return ""  # Return an empty string in case of error
-    
-# Extract repo name & org name from repo string format 'org_name/repo_name'  
 def extract_org_and_repo(repo_str: str):
     # Split the string into org and repo name
     org_name, repo_name = repo_str.split('/')
@@ -370,9 +381,6 @@ def main():
         os.makedirs(log_directory)
     ### Set up the logger
     logging.basicConfig(filename=f"{migration_log_file}",level=logging.INFO,format='%(asctime)s - %(levelname)s - %(message)s')
-    
-
-
 
     log_and_print(f"...Migration repositories input file path = {INPUT_FILE_PATH}")
     ### Read repository mappings from the CSV file
@@ -387,7 +395,13 @@ def main():
         print_separator_with_repo_name(source_org_repo_name, phase="Starting migration",counter=count)
         log_and_print(f"...Repository: {source_org_repo_name} basic details:---")
 
-        local_repo_path = os.path.join(os.getcwd(), target_org_repo_name)
+        # Create repos directory in output folder if it doesn't exist
+        repos_directory = os.path.join(output_log_folder, "repos")
+        if not os.path.exists(repos_directory):
+            os.makedirs(repos_directory)
+
+        # Use repos directory for cloning
+        local_repo_path = os.path.join(repos_directory, target_org_repo_name.replace('/', '_'))
         ### Cleanup previous work if it exists
         if os.path.exists(local_repo_path):
             log_and_print(f"...Directory '{local_repo_path}' already exists. Removing it.")
@@ -415,7 +429,7 @@ def main():
                 continue  ### Skip to the next repo
         except subprocess.CalledProcessError as e:
             log_and_print(f"...Error during git clone: {e}...","error")
-            log_and_print(f"...Cloning output::: {cloneresut.stderr} ","error")
+            log_and_print(f"...Cloning error output: {e.stderr}","error")
             continue  ### Skip to the next repo
         except Exception as e:
             log_and_print(f"...Error while migrating repository '{source_org_repo_name}': {e}...","error")
@@ -460,14 +474,15 @@ if __name__ == "__main__":
     GH_SOURCE_BASE_URL = "https://github.com"
     # GH_SOURCE_BASE_API_URL = f"{GH_SOURCE_BASE_URL}/api/v3"
     GH_SOURCE_BASE_API_URL = "https://api.github.com"
+
     ### Target GH Base GitHub URL
     GH_TARGET_BASE_URL = "https://github.com"
     GH_TARGET_BASE_API_URL = "https://api.github.com"
 
     ### Specific hardcoded values to be cleaned up 
-    TARGET_DEFAULT_BRANCH_NAME = "develop"
+    TARGET_DEFAULT_BRANCH_NAME = "main"
     GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
-    GH_COMMON_TEAM_NAME = "T-team-1"
+    GH_COMMON_TEAM_NAME = "test-team"
     GH_TEAM_PERMISSION = "admin"
 
     ### repository input file delimiter 

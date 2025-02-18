@@ -1,2 +1,2 @@
-source-org-test/java_repo_1::target-org-test/java_repo_1::java-topic,cap-devops
-source-org-test/test_python_1::target-org-test/test_python_1::python-topic,cap-devops
+source-org-test/java_repo_1::destination-org-test/java_repo_1::java-topic,cap-devops
+source-org-test/test_python_1::destination-org-test/test_python_1::python-topic,cap-devops
