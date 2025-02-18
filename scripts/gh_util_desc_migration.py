@@ -13,38 +13,55 @@ def load_repositories_from_file(repo_file_path):
     try:
         with open(repo_file_path, "r", encoding='utf-8-sig') as file:
             for line in file:
-                source_repo, target_repo, topics = line.strip().split(INPUT_FILE_DELIMITER)
-                repos.append((source_repo, target_repo))
+                # Split line and take only the first two elements (source and target repos)
+                parts = line.strip().split(INPUT_FILE_DELIMITER)
+                if len(parts) >= 2:
+                    source_repo, target_repo = parts[0], parts[1]
+                    repos.append((source_repo, target_repo))
     except Exception as e:
         log_and_print(f"Error reading the file {repo_file_path}: {e}","error")
     return repos
 
 # Migrate descriptions from source and destination github rep 
-def migrate_repository_descriptions(source_repo,target_repo, gh_source, gh_destination_obj):
+def migrate_repository_descriptions(source_repo, target_repo, gh_source, gh_destination_obj):
     log_and_print(f"...Description migration from source repo '{source_repo}' to target repo '{target_repo}' ")
-    # Get the current date and time, and format it
-    migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
-    migrated_datetime = MIG_DATE    # overrride specific hardcoded date 
+    # Get the current date and time
+    current_migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
     s_description = ""
+    
     try:
         try:
             # Fetch source repository
-            repo_obj = gh_source_obj.get_repo(source_repo)
-            # repo_obj = gl_source.projects.get('36502') # for gitlab 
-            print(f"***************** s_description :[{s_description}] ")
+            repo_obj = gh_source.get_repo(source_repo)
             s_description = repo_obj.description or " "
             log_and_print(f"...Source Repo description ['{s_description}']")
         except Exception as ee:
             log_and_print(f"...Error while getting Description : {ee} ","error")
-        print(f"***************** s_description :[{s_description}] ")
+            return
+            
         # Fetch destination repository
         dest_repo = gh_destination_obj.get_repo(target_repo)
-        # Append target repo description with Migration date 
-        t_description = f"{s_description} - (Date Migrated: {migrated_datetime})"
-        log_and_print(f"...t_description :[{t_description}] ")
+        
+        # Check if destination already has a migration date
+        existing_desc = dest_repo.description or ""
+        if "(Date Migrated:" in existing_desc:
+            # Extract the base description (everything before the migration date)
+            base_desc = existing_desc.split("(Date Migrated:")[0].strip()
+            # Extract existing migration dates
+            existing_dates = existing_desc[existing_desc.find("(Date Migrated:"):]
+            # Remove the closing parenthesis for appending
+            if existing_dates.endswith(")"):
+                existing_dates = existing_dates[:-1]
+            # Append new migration date
+            t_description = f"{base_desc} {existing_dates}, {current_migrated_datetime})"
+        else:
+            # If no existing migration date, use source description and add new date
+            t_description = f"{s_description} - (Date Migrated: {current_migrated_datetime})"
+            
+        log_and_print(f"...Target description will be: [{t_description}]")
         # Update the repository description in the destination
         dest_repo.edit(description=t_description)
-        log_and_print(f"...Successfully updated description ['{t_description}'] to {target_repo}")
+        log_and_print(f"...Successfully updated description for {target_repo}")
         
     except Exception as e:
         log_and_print(f"...ERROR: Failed to update description for source: {source_repo} -> destination: {target_repo}: Error: [{e}]...","error")
@@ -123,19 +140,15 @@ def main():
     for count, (source_repo_name, target_repo_name) in enumerate(repo_mappings, start=1):
         log_and_print(f"...{count}: Processing '{source_repo_name}' -> '{target_repo_name}'...")
         # Migrate descriptions for the specified repository mappings
-        migrate_repository_descriptions(f"{SOURCE_ORG}/{source_repo_name}",f"{TARGET_ORG}/{target_repo_name}",gh_source,gh_target)
+        migrate_repository_descriptions(source_repo_name, target_repo_name, gh_source, gh_target)
 
 
 if __name__ == "__main__":
-    GITHUB_SOURCE_BASE_API_URL = "https://github.sys.source.com/api/v3"
+    GITHUB_SOURCE_BASE_API_URL = "https://api.github.com"  
     GITHUB_TARGET_BASE_API_URL = "https://api.github.com"
-    # Hardcoded organization names
-    SOURCE_ORG = "source"
-    TARGET_ORG = "target"
 
     # repository input file delimiter 
-    INPUT_FILE_DELIMITER = ","
-    MIG_DATE = "11-18-2024"
+    INPUT_FILE_DELIMITER = "::"
     # Get the current date and time, and format it
     current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
 
