@@ -29,8 +29,8 @@ def load_repositories_from_file(repo_file_path):
     try:
         with open(repo_file_path, "r", encoding='utf-8-sig') as file:
             for line in file:
-                source_repo, target_repo,target_topic = line.strip().split(INPUT_FILE_DELIMITER)
-                repos.append((source_repo, target_repo,target_topic))
+                source_repo, target_repo = line.strip().split(INPUT_FILE_DELIMITER)
+                repos.append((source_repo, target_repo))
     except Exception as e:
         log_and_print(f"...Error reading the file {repo_file_path}: {e}","error")
     return repos
@@ -58,7 +58,10 @@ def push_branches_and_tags(local_repo_path, push_url):
     try:
         subprocess.run(['git', 'remote', 'rm', 'origin'], cwd=local_repo_path, check=True)
         subprocess.run(['git', 'remote', 'add', 'origin', push_url], cwd=local_repo_path, check=True)
-
+        
+        # Configure credential helper to store credentials
+        subprocess.run(['git', 'config', '--global', 'credential.helper', 'manager'], check=True)
+        
         log_and_print(f"...Pushing branches and tags to '{push_url}'...")
         subprocess.run(['git', 'push', '--all'], cwd=local_repo_path, check=True)
         subprocess.run(['git', 'push', '--tags'], cwd=local_repo_path, check=True)
@@ -466,7 +469,13 @@ def main():
 
         CURRENT_SCRIPT_USER = gh_target.get_user()
         ### Function call to adds a GitHub team and removes the current collaborator from that repository
-        add_team_status,remove_user_status = manage_team_and_user(gh_target,target_org_repo_name, GH_COMMON_TEAM_NAME, GH_TEAM_PERMISSION , CURRENT_SCRIPT_USER)
+        
+        add_team_status = 'no-action'
+        remove_user_status = 'no-action'
+        if GH_COMMON_TEAM_NAME and GH_COMMON_TEAM_NAME.strip():
+            add_team_status, remove_user_status = manage_team_and_user(gh_target, target_org_repo_name, GH_COMMON_TEAM_NAME, GH_TEAM_PERMISSION, CURRENT_SCRIPT_USER)
+        else:
+            log_and_print("Skipping team management as GH_COMMON_TEAM_NAME is empty")
 
         ###-----------------------------------------------
         source_repo_default_branch = get_default_branch(gh_source,source_org_repo_name) 
@@ -478,7 +487,8 @@ def main():
         # Get source repo topic names 
         s_topics = get_repo_topics(gh_source,source_org_repo_name)
         ### Adding topic to target repository 
-        final_topic_names = f"{GH_COMMOM_TOPIC_NAMES},{additional_topic_name},{s_topics}"
+        # final_topic_names = f"{GH_COMMOM_TOPIC_NAMES},{additional_topic_name},{s_topics}"
+        final_topic_names = f"{s_topics}"
         topic_status = add_topics_to_repo(gh_target,target_org_repo_name, final_topic_names)
 
         ###-----------------------------------------------
@@ -508,7 +518,7 @@ if __name__ == "__main__":
 
     ### Specific hardcoded values to be cleaned up 
     TARGET_DEFAULT_BRANCH_NAME = "main"
-    GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
+    # GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
     GH_COMMON_TEAM_NAME = "test-team"
     GH_TEAM_PERMISSION = "admin"
 
