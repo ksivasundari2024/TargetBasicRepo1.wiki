@@ -421,7 +421,7 @@ def main():
         return
 
     count = 1
-    for source_org_repo_name, target_org_repo_name , additional_topic_name in repo_mappings:
+    for source_org_repo_name, target_org_repo_name  in repo_mappings:
         print_separator_with_repo_name(source_org_repo_name, phase="Starting migration",counter=count)
         log_and_print(f"...Repository: {source_org_repo_name} basic details:---")
 
