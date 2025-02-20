@@ -60,8 +60,8 @@ def load_repositories_from_file(repo_file_path):
                         repos.append((source_repo, target_repo))
         
         log_and_print(f"Successfully loaded {len(repos)} repository mappings:")
-        for source, target in repos:
-            log_and_print(f"  {source} -> {target}")
+        # for source, target in repos:
+        #     log_and_print(f"  {source} -> {target}")
         return repos
     except Exception as e:
         log_and_print(f"Error loading repository mappings: {str(e)}", 'error')
@@ -244,39 +244,36 @@ def main():
     try:
         # Read repository mappings from input file
         repo_mappings = load_repositories_from_file(args.input_file)
-        log_and_print("\n=== Starting Variables and Secrets Migration ===\n")
+        log_and_print("=== Starting Variables and Secrets Migration ===")
         
-        # Initialize GitHub clients
-        source_url = "https://api.github.com"
-        target_url = "https://api.github.com"
         
         source_client = create_github_client(source_url, source_token, args.source_cert_path)
         target_client = create_github_client(target_url, target_token, args.target_cert_path)
         
         # Process each repository pair
         for source_repo, target_repo in repo_mappings:
-            log_and_print("\nProcessing repository pair:")
+            log_and_print("Processing repository pair:")
             log_and_print(f"Source: {source_repo} --- Target: {target_repo}")
             
             # Migrate variables
-            log_and_print("\n-> Starting Variables Migration")
+            log_and_print("-> Starting Variables Migration")
             migrate_variables(source_repo, target_repo, source_client, target_client)
             
             # Migrate Actions secrets
-            log_and_print("\n-> Starting Repository Secrets Migration")
+            log_and_print("-> Starting Repository Secrets Migration")
             migrate_secrets(source_repo, target_repo, source_client, target_client, secret_type='actions')
             
             # Migrate Codespaces secrets
-            log_and_print("\n-> Starting Codespaces Secrets Migration")
+            log_and_print("-> Starting Codespaces Secrets Migration")
             migrate_secrets(source_repo, target_repo, source_client, target_client, secret_type='codespaces')
             
             # Migrate Dependabot secrets
-            log_and_print("\n-> Starting Dependabot Secrets Migration")
+            log_and_print("-> Starting Dependabot Secrets Migration")
             migrate_secrets(source_repo, target_repo, source_client, target_client, secret_type='dependabot')
             
-            log_and_print(f"\nCompleted all migrations for {source_repo} -> {target_repo}", "success")
+            log_and_print(f"Completed all migrations for {source_repo} -> {target_repo}", "success")
         
-        log_and_print("\n=== Variables and Secrets Migration Completed Successfully ===", "success")
+        log_and_print("=== Variables and Secrets Migration Completed Successfully ===", "success")
         
     except Exception as e:
         log_and_print(f"Fatal error during variables and secrets migration: {str(e)}", 'error')
@@ -288,4 +285,7 @@ def main():
             target_client.close()
 
 if __name__ == "__main__":
+    # Initialize GitHub clients
+    source_url = "https://api.github.com"
+    target_url = "https://api.github.com"
     main()
