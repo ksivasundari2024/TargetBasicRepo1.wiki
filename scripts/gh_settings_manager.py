@@ -10,11 +10,6 @@ import configparser
 import json
 import re
 
-# ANSI color codes for logging
-RED = '\033[91m'
-GREEN = '\033[92m'
-ORANGE = '\033[93m'
-RESET = '\033[0m'
 
 def setup_logging(output_dir):
     """Setup logging configuration"""
@@ -32,6 +27,11 @@ def setup_logging(output_dir):
 
 def log_and_print(message, level="info"):
     """Log message with color coding"""
+    # ANSI color codes for logging
+    RED = '\033[91m'
+    GREEN = '\033[92m'
+    ORANGE = '\033[93m'
+    RESET = '\033[0m'
     log_datetime = datetime.now().strftime("%d%b%Y_%H%M%S")
     if level == 'error':
         logging.error(message)
@@ -69,37 +69,75 @@ def load_properties(file_path):
 def setup_branch_protection(repo, branch_name, protection_settings, custom_settings):
     """Setup branch protection rules"""
     try:
-        branch = repo.get_branch(branch_name)
+        # Check if branch exists
+        try:
+            branch = repo.get_branch(branch_name)
+        except GithubException as e:
+            if e.status == 404:
+                log_and_print(f"Branch {branch_name} not found, skipping protection rules", "warning")
+                return
+            raise
         
         # Get review teams
-        review_teams = custom_settings.get('review_teams', [])
-        bypass_teams = custom_settings.get('bypass_teams', [])
+        review_teams = []
+        bypass_teams = []
+        try:
+            org = repo.organization
+            for team_name in custom_settings.get('review_teams', []):
+                try:
+                    team = org.get_team_by_slug(team_name)
+                    review_teams.append(team)
+                except GithubException as e:
+                    if e.status == 404:
+                        log_and_print(f"Review team {team_name} not found, skipping", "warning")
+                    else:
+                        raise
+                        
+            for team_name in custom_settings.get('bypass_teams', []):
+                try:
+                    team = org.get_team_by_slug(team_name)
+                    bypass_teams.append(team)
+                except GithubException as e:
+                    if e.status == 404:
+                        log_and_print(f"Bypass team {team_name} not found, skipping", "warning")
+                    else:
+                        raise
+        except GithubException as e:
+            log_and_print(f"Failed to get teams: {str(e)}", "error")
+            return
         
-        protection_rules = {
-            "enforce_admins": protection_settings.get('enforce_admins', True),
-            "required_linear_history": protection_settings.get('required_linear_history', True),
-            "allow_force_pushes": protection_settings.get('allow_force_pushes', False),
-            "allow_deletions": protection_settings.get('allow_deletions', False),
-            "required_status_checks": {
-                "strict": protection_settings.get('strict_status_checks', True),
-                "contexts": custom_settings.get('status_checks', [])
-            },
-            "required_pull_request_reviews": {
-                "dismissal_restrictions": {"teams": review_teams} if review_teams else {},
-                "dismiss_stale_reviews": protection_settings.get('dismiss_stale_reviews', True),
-                "require_code_owner_reviews": protection_settings.get('require_code_owner_reviews', True),
-                "required_approving_review_count": protection_settings.get('required_approving_review_count', 2),
-                "require_last_push_approval": protection_settings.get('require_last_push_approval', True),
-                "bypass_pull_request_allowances": {"teams": bypass_teams} if bypass_teams else {}
-            }
-        }
+        # First update basic protection
+        try:
+            # Update basic branch protection
+            branch.edit_protection(
+                strict=protection_settings.get('strict_status_checks', True),
+                contexts=custom_settings.get('status_checks', []),
+                enforce_admins=protection_settings.get('enforce_admins', True),
+                required_linear_history=protection_settings.get('required_linear_history', True),
+                allow_force_pushes=protection_settings.get('allow_force_pushes', False),
+                allow_deletions=protection_settings.get('allow_deletions', False)
+            )
+            log_and_print(f"Updated basic protection rules for {branch_name}", "success")
+            
+            # Update pull request review settings
+            branch.edit_required_pull_request_reviews(
+                dismiss_stale_reviews=protection_settings.get('dismiss_stale_reviews', True),
+                require_code_owner_reviews=protection_settings.get('require_code_owner_reviews', True),
+                required_approving_review_count=protection_settings.get('required_approving_review_count', 2),
+                dismissal_teams=review_teams if review_teams else None,
+                bypass_pull_request_allowances=bypass_teams if bypass_teams else None
+            )
+            log_and_print(f"Updated pull request review rules for {branch_name}", "success")
+            
+        except GithubException as e:
+            log_and_print(f"Failed to update branch protection for {branch_name}: {str(e)}", "error")
+            return
         
-        branch.edit_protection(**protection_rules)
-        log_and_print(f"Updated branch protection rules for {branch_name}", "success")
-        return True
     except GithubException as e:
-        log_and_print(f"Failed to update branch protection for {branch_name}: {str(e)}", "error")
-        return False
+        if e.status == 404:
+            log_and_print(f"Branch {branch_name} not found", "warning")
+        else:
+            log_and_print(f"Failed to update branch protection for {branch_name}: {str(e)}", "error")
 
 def setup_repository_ruleset(repo, ruleset_settings, custom_settings):
     """Setup repository rulesets"""

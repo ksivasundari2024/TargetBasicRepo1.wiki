@@ -29,8 +29,8 @@ def load_repositories_from_file(repo_file_path):
     try:
         with open(repo_file_path, "r", encoding='utf-8-sig') as file:
             for line in file:
-                source_repo, target_repo,target_topic = line.strip().split(INPUT_FILE_DELIMITER)
-                repos.append((source_repo, target_repo,target_topic))
+                source_repo, target_repo = line.strip().split(INPUT_FILE_DELIMITER)
+                repos.append((source_repo, target_repo))
     except Exception as e:
         log_and_print(f"...Error reading the file {repo_file_path}: {e}","error")
     return repos
@@ -58,7 +58,10 @@ def push_branches_and_tags(local_repo_path, push_url):
     try:
         subprocess.run(['git', 'remote', 'rm', 'origin'], cwd=local_repo_path, check=True)
         subprocess.run(['git', 'remote', 'add', 'origin', push_url], cwd=local_repo_path, check=True)
-
+        
+        # Configure credential helper to store credentials
+        subprocess.run(['git', 'config', '--global', 'credential.helper', 'manager'], check=True)
+        
         log_and_print(f"...Pushing branches and tags to '{push_url}'...")
         subprocess.run(['git', 'push', '--all'], cwd=local_repo_path, check=True)
         subprocess.run(['git', 'push', '--tags'], cwd=local_repo_path, check=True)
@@ -217,25 +220,52 @@ def add_topics_to_repo(gh_target,org_repo_name, topics):
         log_and_print(f"...Error adding topic to repository: {str(e)}","error")
         return "failed"
 
-### Migrate descriptions from source and destination github rep 
-def migrate_repository_descriptions(source_repo,target_repo, gh_source_obj, gh_destination_obj):
+# Migrate descriptions from source and destination github rep 
+def migrate_repository_descriptions(source_repo, target_repo, gh_source, gh_destination_obj):
     log_and_print(f"...Description migration from source repo '{source_repo}' to target repo '{target_repo}' ")
-    ### Get the current date and time, and format it
-    migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
+    # Get the current date and time
+    current_migrated_datetime = datetime.datetime.now().strftime('%m-%d-%Y')
+    s_description = ""
+    
     try:
-        ### Fetch source repository
-        source_repo = gh_source_obj.get_repo(source_repo)
-        s_description = source_repo.description or " "
-        log_and_print(f"...Source Repo description ['{s_description}']")
-
-        ### Fetch destination repository
+        try:
+            # Fetch source repository
+            repo_obj = gh_source.get_repo(source_repo)
+            s_description = repo_obj.description or " "
+            log_and_print(f"...Source Repo description ['{s_description}']")
+        except Exception as ee:
+            log_and_print(f"...Error while getting Description : {ee} ","error")
+            return
+            
+        # Fetch destination repository
         dest_repo = gh_destination_obj.get_repo(target_repo)
-        ### Append target repo description with Migration date - limit to 300 chars
-        t_description = f"{s_description} - (Date Migrated: {migrated_datetime})"[:300]
-
-        ### Update the repository description in the destination
+        
+        # Check if destination already has a migration date
+        existing_desc = dest_repo.description or ""
+        if "(Date Migrated:" in existing_desc:
+            # Extract the base description (everything before the migration date)
+            base_desc = existing_desc.split("(Date Migrated:")[0].strip()
+            # Extract existing migration dates
+            existing_dates = existing_desc[existing_desc.find("(Date Migrated:"):]
+            
+            # Check if current date already exists in the migration dates
+            if current_migrated_datetime in existing_dates:
+                log_and_print(f"...Current date {current_migrated_datetime} already exists in migration dates, skipping append")
+                return
+                
+            # Remove the closing parenthesis for appending
+            if existing_dates.endswith(")"):
+                existing_dates = existing_dates[:-1]
+            # Append new migration date
+            t_description = f"{base_desc} {existing_dates}, {current_migrated_datetime})"
+        else:
+            # If no existing migration date, use source description and add new date
+            t_description = f"{s_description} - (Date Migrated: {current_migrated_datetime})"
+            
+        log_and_print(f"...Target description will be: [{t_description}]")
+        # Update the repository description in the destination
         dest_repo.edit(description=t_description)
-        log_and_print(f"...Successfully updated description ['{t_description}'] to {target_repo}")
+        log_and_print(f"...Successfully updated description for {target_repo}")
         
     except Exception as e:
         log_and_print(f"...ERROR: Failed to update description for source: {source_repo} -> destination: {target_repo}: Error: [{e}]...","error")
@@ -391,7 +421,7 @@ def main():
         return
 
     count = 1
-    for source_org_repo_name, target_org_repo_name , additional_topic_name in repo_mappings:
+    for source_org_repo_name, target_org_repo_name  in repo_mappings:
         print_separator_with_repo_name(source_org_repo_name, phase="Starting migration",counter=count)
         log_and_print(f"...Repository: {source_org_repo_name} basic details:---")
 
@@ -439,7 +469,13 @@ def main():
 
         CURRENT_SCRIPT_USER = gh_target.get_user()
         ### Function call to adds a GitHub team and removes the current collaborator from that repository
-        add_team_status,remove_user_status = manage_team_and_user(gh_target,target_org_repo_name, GH_COMMON_TEAM_NAME, GH_TEAM_PERMISSION , CURRENT_SCRIPT_USER)
+        
+        add_team_status = 'no-action'
+        remove_user_status = 'no-action'
+        if GH_COMMON_TEAM_NAME and GH_COMMON_TEAM_NAME.strip():
+            add_team_status, remove_user_status = manage_team_and_user(gh_target, target_org_repo_name, GH_COMMON_TEAM_NAME, GH_TEAM_PERMISSION, CURRENT_SCRIPT_USER)
+        else:
+            log_and_print("Skipping team management as GH_COMMON_TEAM_NAME is empty")
 
         ###-----------------------------------------------
         source_repo_default_branch = get_default_branch(gh_source,source_org_repo_name) 
@@ -451,7 +487,8 @@ def main():
         # Get source repo topic names 
         s_topics = get_repo_topics(gh_source,source_org_repo_name)
         ### Adding topic to target repository 
-        final_topic_names = f"{GH_COMMOM_TOPIC_NAMES},{additional_topic_name},{s_topics}"
+        # final_topic_names = f"{GH_COMMOM_TOPIC_NAMES},{additional_topic_name},{s_topics}"
+        final_topic_names = f"{s_topics}"
         topic_status = add_topics_to_repo(gh_target,target_org_repo_name, final_topic_names)
 
         ###-----------------------------------------------
@@ -481,7 +518,7 @@ if __name__ == "__main__":
 
     ### Specific hardcoded values to be cleaned up 
     TARGET_DEFAULT_BRANCH_NAME = "main"
-    GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
+    # GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
     GH_COMMON_TEAM_NAME = "test-team"
     GH_TEAM_PERMISSION = "admin"
 
