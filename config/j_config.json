@@ -1,6 +1,0 @@
-{
-  "String": "Processing JSON, GitHub Actions!",
-  "Number": 42,
-  "ArrayOfNumber": [1, 2, 3, 4],
-  "ArrayOfString": ["String_Arr-1", "String_Arr-1", "String_Arr-1"]
-}
