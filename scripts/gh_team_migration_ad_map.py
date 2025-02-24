@@ -9,42 +9,34 @@ from github import Auth
 from github.GithubException import GithubException, RateLimitExceededException, UnknownObjectException
 import re
 import sys
-import threading
-
-# Global lock for output synchronization
-_log_lock = threading.Lock()
+import requests
 
 def log_and_print(message, log_level='info'):
     """Write to log file and print to console with appropriate formatting"""
-    global _log_lock
-    
     RED = '\033[31m'
     GREEN = '\033[32m'
     ORANGE = '\033[38;5;214m'
     RESET = '\033[0m'
     log_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M%S')
     
-    # Format the message
-    formatted_msg = []
-    formatted_msg.append(f"{log_datetime}: ")
+    # Format the message with timestamp
+    formatted_msg = f"{log_datetime}: "
     if log_level == 'error':
-        formatted_msg.append(f"{RED}ERROR: {message}{RESET}")
+        formatted_msg += f"{RED}ERROR: {message}{RESET}"
         logging.error(message)
     elif log_level == 'success':
-        formatted_msg.append(f"{GREEN}SUCCESS: {message}{RESET}")
+        formatted_msg += f"{GREEN}SUCCESS: {message}{RESET}"
         logging.info(message)
     elif log_level == 'warning':
-        formatted_msg.append(f"{ORANGE}WARNING: {message}{RESET}")
+        formatted_msg += f"{ORANGE}WARNING: {message}{RESET}"
         logging.warning(message)
     else:
-        formatted_msg.append(f"INFO: {message}")
+        formatted_msg += f"INFO: {message}"
         logging.info(message)
     
-    # Use the global lock to synchronize output
-    with _log_lock:
-        # Write the complete message atomically
-        sys.stdout.write(''.join(formatted_msg) + '\n')
-        sys.stdout.flush()
+    # Ensure proper line endings and flush output
+    sys.stdout.write(formatted_msg + '\n')
+    sys.stdout.flush()
 
 def write_migration_summary(output_folder, source_org, target_org, successful_migrations, failed_migrations, migration_details):
     """Write migration status to CSV file with detailed information
@@ -199,6 +191,133 @@ def user_exists_in_org(gh_client, org_name, username):
         log_and_print(f"Error checking user existence for '{username}': {str(e)}", "error")
         return False
 
+def check_team_sync_enabled(org_name, token):
+    """Check if team synchronization is enabled for the organization
+    Args:
+        org_name: Name of the organization
+        token: GitHub token
+    Returns:
+        bool: True if team sync is enabled, False otherwise
+    """
+    import requests
+    
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    url = f'https://api.github.com/orgs/{org_name}/team-sync/groups'
+    try:
+        response = requests.get(url, headers=headers, verify=False)
+        return response.status_code == 200
+    except:
+        return False
+
+def create_team_with_idp_mapping(org_name, team_name, token, description="", privacy="closed"):
+    """Create a team and set IDP mapping in a single API call if team sync is enabled
+    Args:
+        org_name: Name of the organization
+        team_name: Name of the team
+        token: GitHub token
+        description: Team description
+        privacy: Team privacy setting ('secret', 'closed', or 'visible')
+    Returns:
+        True if successful, False otherwise
+    """
+    import requests
+    
+    # First check if team sync is enabled
+    if not check_team_sync_enabled(org_name, token):
+        log_and_print("Team synchronization is not enabled for this organization. Creating team without IDP mapping.", "warning")
+        headers = {
+            'Accept': 'application/vnd.github.v3+json',
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        
+        # Create team without IDP mapping
+        create_url = f'https://api.github.com/orgs/{org_name}/teams'
+        data = {
+            'name': team_name,
+            'description': description,
+            'privacy': privacy,
+            'notification_setting': 'notifications_enabled'
+        }
+        
+        try:
+            response = requests.post(create_url, headers=headers, json=data, verify=False)
+            if response.status_code == 201:
+                log_and_print(f"Successfully created team '{team_name}' (without IDP mapping)", "success")
+                return True
+            else:
+                log_and_print(f"Failed to create team: {response.status_code} - {response.text}", "error")
+                return False
+        except Exception as e:
+            log_and_print(f"Error creating team: {str(e)}", "error")
+            return False
+    
+    # If team sync is enabled, proceed with IDP mapping
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    # Get available IDP groups
+    groups_url = f'https://api.github.com/orgs/{org_name}/team-sync/groups'
+    log_and_print(f"Fetching IDP groups for organization '{org_name}'")
+    
+    try:
+        response = requests.get(groups_url, headers=headers, verify=False)
+        if response.status_code != 200:
+            log_and_print(f"Failed to get IDP groups: {response.status_code} - {response.text}", "error")
+            return False
+            
+        groups = response.json().get('groups', [])
+        if not groups:
+            log_and_print(f"No IDP groups found for organization '{org_name}'. Creating team without IDP mapping.", "warning")
+            return create_team_with_idp_mapping(org_name, team_name, token, description, privacy)
+            
+        # Find matching IDP group
+        matching_group = None
+        for group in groups:
+            if group['group_name'].lower() == team_name.lower():
+                matching_group = group
+                break
+                
+        if not matching_group:
+            log_and_print(f"No matching IDP group found for team '{team_name}'. Creating team without IDP mapping.", "warning")
+            return create_team_with_idp_mapping(org_name, team_name, token, description, privacy)
+        
+        # Create team with IDP mapping in a single call
+        create_url = f'https://api.github.com/orgs/{org_name}/teams'
+        data = {
+            'name': team_name,
+            'description': description,
+            'privacy': privacy,
+            'notification_setting': 'notifications_enabled',
+            'idp_group_mapping': {
+                'groups': [matching_group['group_name']],
+                'group_id': matching_group['group_id'],
+                'sync_group_attributes': True
+            }
+        }
+        
+        log_and_print(f"Creating team '{team_name}' with IDP mapping to group '{matching_group['group_name']}'")
+        response = requests.post(create_url, headers=headers, json=data, verify=False)
+        
+        if response.status_code == 201:
+            log_and_print(f"Successfully created team '{team_name}' with IDP mapping", "success")
+            return True
+        else:
+            log_and_print(f"Failed to create team with IDP mapping: {response.status_code} - {response.text}", "error")
+            return False
+            
+    except Exception as e:
+        log_and_print(f"Error creating team with IDP mapping: {str(e)}", "error")
+        return False
+
 def create_or_update_team(gh_target, org_name, team_name, description="", privacy="closed", map_idp_groups=False):
     """Create a new team or get existing team in target organization
     Args:
@@ -211,12 +330,100 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
     """
     try:
         org = gh_target.get_organization(org_name)
+        
+        # Check if team exists
         try:
             team = next(team for team in org.get_teams() if team.name == team_name)
             log_and_print(f"Team '{team_name}' already exists in organization '{org_name}' with privacy '{team.privacy}'", "warning")
             
+            # For existing teams, update IDP mapping if requested
+            if map_idp_groups:
+                # First check if team sync is enabled
+                if not check_team_sync_enabled(org_name, os.getenv("GH_TARGET_TOKEN")):
+                    log_and_print("Team synchronization is not enabled for this organization. Skipping IDP mapping.", "warning")
+                    return team
+                
+                # Get available IDP groups
+                groups_url = f'https://api.github.com/orgs/{org_name}/team-sync/groups'
+                log_and_print(f"Fetching IDP groups for organization '{org_name}'")
+                
+                try:
+                    response = requests.get(groups_url, headers={
+                        'Accept': 'application/vnd.github.v3+json',
+                        'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}',
+                        'Content-Type': 'application/json'
+                    }, verify=False)
+                    if response.status_code != 200:
+                        log_and_print(f"Failed to get IDP groups: {response.status_code} - {response.text}", "error")
+                        return team
+                        
+                    groups = response.json().get('groups', [])
+                    if not groups:
+                        log_and_print(f"No IDP groups found for organization '{org_name}'", "warning")
+                        return team
+                        
+                    # Find matching IDP group
+                    matching_group = None
+                    for group in groups:
+                        if group['group_name'].lower() == team_name.lower():
+                            matching_group = group
+                            break
+                            
+                    if not matching_group:
+                        log_and_print(f"No matching IDP group found for team '{team_name}'", "warning")
+                        return team
+                    
+                    # Remove existing members if any
+                    members = list(team.get_members())
+                    if members:
+                        log_and_print(f"Removing {len(members)} members from team '{team_name}' before setting IDP mapping")
+                        for member in members:
+                            try:
+                                team.remove_membership(member)
+                                log_and_print(f"Removed member '{member.login}' from team '{team_name}'")
+                            except Exception as e:
+                                log_and_print(f"Error removing member '{member.login}' from team: {str(e)}", "error")
+                                return None
+                        
+                        # Wait a moment for member removal to take effect
+                        time.sleep(2)
+                    
+                    # Update IDP mapping
+                    data = {
+                        'idp_group_mapping': {
+                            'groups': [matching_group['group_name']],
+                            'group_id': matching_group['group_id'],
+                            'sync_group_attributes': True
+                        }
+                    }
+                    
+                    url = f'https://api.github.com/orgs/{org_name}/teams/{team.slug}'
+                    log_and_print(f"Setting IDP mapping for team '{team_name}' using group '{matching_group['group_name']}'")
+                    response = requests.patch(url, headers={
+                        'Accept': 'application/vnd.github.v3+json',
+                        'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}',
+                        'Content-Type': 'application/json'
+                    }, json=data, verify=False)
+                    
+                    if response.status_code == 200:
+                        log_and_print(f"Successfully set IDP mapping for team '{team_name}' to group '{matching_group['group_name']}'", "success")
+                    else:
+                        log_and_print(f"Failed to set IDP mapping for team '{team_name}': {response.status_code} - {response.text}", "error")
+                        return None
+                
+                except Exception as e:
+                    log_and_print(f"Error setting IDP mapping for team '{team_name}': {str(e)}", "error")
+                    return None
+            
+            return team
+            
         except StopIteration:
-            # Create new team
+            # For new teams, create with IDP mapping in one call if requested
+            if map_idp_groups:
+                if create_team_with_idp_mapping(org_name, team_name, os.getenv("GH_TARGET_TOKEN"), description, privacy):
+                    return gh_target.get_organization(org_name).get_team_by_slug(team_name)
+            
+            # If not mapping IDP or if the combined creation failed, create normally
             team = org.create_team(
                 name=team_name,
                 description=description,
@@ -224,81 +431,11 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
                 notification_setting='notifications_enabled'
             )
             log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}'", "success")
-            
-        # Handle IDP mapping for both new and existing teams
-        if map_idp_groups:
-            try:
-                # Remove existing members if any
-                members = list(team.get_members())
-                if members:
-                    log_and_print(f"Removing {len(members)} members from team '{team_name}' before setting IDP mapping")
-                    for member in members:
-                        try:
-                            team.remove_membership(member)
-                            log_and_print(f"Removed member '{member.login}' from team '{team_name}'")
-                        except Exception as e:
-                            log_and_print(f"Error removing member '{member.login}' from team: {str(e)}", "error")
-                            return None
-                    
-                    # Wait a moment for member removal to take effect
-                    time.sleep(2)
-                
-                # Set the IDP mapping
-                headers = {
-                    'Accept': 'application/vnd.github.v3+json',
-                    'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}',
-                    'Content-Type': 'application/json'
-                }
-                
-                data = {
-                    'idp_group_mapping': {
-                        'groups': [team_name],
-                        'group_id': team_name,
-                        'sync_group_attributes': True
-                    }
-                }
-                
-                import requests
-                url = f'https://api.github.com/orgs/{org_name}/teams/{team.slug}'
-                log_and_print(f"Setting IDP mapping for team '{team_name}'")
-                response = requests.patch(url, headers=headers, json=data, verify=False)
-                
-                if response.status_code == 200:
-                    log_and_print(f"Successfully set IDP mapping for team '{team_name}'", "success")
-                else:
-                    log_and_print(f"Failed to set IDP mapping for team '{team_name}': {response.status_code} - {response.text}", "error")
-                    return None
-                    
-            except Exception as e:
-                log_and_print(f"Error setting IDP mapping for team '{team_name}': {str(e)}", "error")
-                return None
-        
-        return team
+            return team
             
     except Exception as e:
         log_and_print(f"Error creating/updating team '{team_name}' in '{org_name}': {str(e)}", "error")
         return None
-
-def delete_team(gh_target, org_name, team_name):
-    """Delete a team from the target organization
-    Args:
-        gh_target: GitHub instance for target organization
-        org_name: Name of target organization
-        team_name: Name of team to delete
-    """
-    try:
-        org = gh_target.get_organization(org_name)
-        try:
-            team = next(team for team in org.get_teams() if team.name == team_name)
-            team.delete()
-            log_and_print(f"Successfully deleted team '{team_name}' from organization '{org_name}'")
-            return True
-        except StopIteration:
-            log_and_print(f"Team '{team_name}' does not exist in organization '{org_name}'", "warning")
-            return False
-    except Exception as e:
-        log_and_print(f"Error deleting team '{team_name}' from '{org_name}': {str(e)}", "error")
-        return False
 
 def migrate_team_members(source_team, target_team, gh_target, target_org):
     """Migrate members from source team to target team"""
@@ -496,7 +633,7 @@ def parse_args():
     parser.add_argument('-o', '--output_folder', default='./output', help='Output folder for logs and summaries')
     parser.add_argument('--migrate-users', action='store_true', help='Migrate team members (default: False)')
     parser.add_argument('--map-idp-groups', action='store_true', help='Map teams to IDP groups (default: False)')
-    parser.add_argument('--delete-team', help='Delete specified team from target organization')
+    
     return parser.parse_args()
 
 def main():
@@ -541,11 +678,6 @@ def main():
         
         # Parse teams list if provided
         teams_to_migrate = [t.strip() for t in args.teams.split(',')] if args.teams else None
-        
-        # If delete-team is specified, delete the team and exit
-        if args.delete_team:
-            delete_team(gh_target, args.target_org, args.delete_team)
-            return
         
         # Start migration
         migrate_teams(
