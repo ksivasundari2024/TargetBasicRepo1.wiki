@@ -8,27 +8,43 @@ from github import Github
 from github import Auth
 from github.GithubException import GithubException, RateLimitExceededException, UnknownObjectException
 import re
+import sys
+import threading
+
+# Global lock for output synchronization
+_log_lock = threading.Lock()
 
 def log_and_print(message, log_level='info'):
     """Write to log file and print to console with appropriate formatting"""
+    global _log_lock
+    
     RED = '\033[31m'
     GREEN = '\033[32m'
     ORANGE = '\033[38;5;214m'
     RESET = '\033[0m'
     log_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M%S')
     
+    # Format the message
+    formatted_msg = []
+    formatted_msg.append(f"{log_datetime}: ")
     if log_level == 'error':
-        logging.error(f": {message}")
-        print(f"{RED}{log_datetime}: ERROR: {message} {RESET}")
+        formatted_msg.append(f"{RED}ERROR: {message}{RESET}")
+        logging.error(message)
     elif log_level == 'success':
-        logging.info(f": {message}")
-        print(f"{GREEN}{log_datetime}: SUCCESS: {message} {RESET}")
+        formatted_msg.append(f"{GREEN}SUCCESS: {message}{RESET}")
+        logging.info(message)
     elif log_level == 'warning':
-        logging.warning(f": {message}")
-        print(f"{ORANGE}{log_datetime}: WARNING: {message} {RESET}")
+        formatted_msg.append(f"{ORANGE}WARNING: {message}{RESET}")
+        logging.warning(message)
     else:
-        logging.info(f": {message}")
-        print(f"{log_datetime}: INFO: {message}")
+        formatted_msg.append(f"INFO: {message}")
+        logging.info(message)
+    
+    # Use the global lock to synchronize output
+    with _log_lock:
+        # Write the complete message atomically
+        sys.stdout.write(''.join(formatted_msg) + '\n')
+        sys.stdout.flush()
 
 def write_migration_summary(output_folder, source_org, target_org, successful_migrations, failed_migrations, migration_details):
     """Write migration status to CSV file with detailed information
@@ -183,39 +199,6 @@ def user_exists_in_org(gh_client, org_name, username):
         log_and_print(f"Error checking user existence for '{username}': {str(e)}", "error")
         return False
 
-def set_team_idp_mapping(team_name, org_name, token):
-    """Set IDP group mapping for a team using direct API call
-    Args:
-        team_name: Name of the team
-        org_name: Name of the organization
-        token: GitHub token
-    """
-    import requests
-    
-    headers = {
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json'
-    }
-    
-    data = {
-        'idp_group_mapping': {
-            'groups': [team_name],
-            'group_id': team_name,
-            'sync_group_attributes': True
-        }
-    }
-    
-    url = f'https://api.github.com/orgs/{org_name}/teams/{team_name}'
-    response = requests.patch(url, headers=headers, json=data, verify=False)
-    
-    if response.status_code == 200:
-        log_and_print(f"Successfully set IDP mapping for team '{team_name}' using direct API call")
-        return True
-    else:
-        log_and_print(f"Failed to set IDP mapping for team '{team_name}': {response.status_code} - {response.text}", "error")
-        return False
-
 def create_or_update_team(gh_target, org_name, team_name, description="", privacy="closed", map_idp_groups=False):
     """Create a new team or get existing team in target organization
     Args:
@@ -232,46 +215,65 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
             team = next(team for team in org.get_teams() if team.name == team_name)
             log_and_print(f"Team '{team_name}' already exists in organization '{org_name}' with privacy '{team.privacy}'", "warning")
             
-            # Add IDP group mapping for existing team if requested
-            if map_idp_groups:
-                set_team_idp_mapping(team_name, org_name, os.getenv("GH_TARGET_TOKEN"))
-            
-            return team
-            
         except StopIteration:
-            # Create team with IDP group mapping in a single API call
-            headers = {
-                'Accept': 'application/vnd.github.v3+json',
-                'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}'
-            }
-            
-            data = {
-                'name': team_name,
-                'description': description,
-                'privacy': privacy,
-                'notification_setting': 'notifications_enabled'
-            }
-            
-            if map_idp_groups:
-                data['idp_group_mapping'] = {
-                    'groups': [team_name],
-                    'group_id': team_name,
-                    'sync_group_attributes': True
-                }
-            
-            url = f'https://api.github.com/orgs/{org_name}/teams'
-            response, _ = gh_target._Github__requester.requestJsonAndCheck(
-                'POST',
-                url,
-                headers=headers,
-                input=data
+            # Create new team
+            team = org.create_team(
+                name=team_name,
+                description=description,
+                privacy=privacy,
+                notification_setting='notifications_enabled'
             )
-            log_and_print(f"POST response - Team ID: {response.get('id')} - Name: {response.get('name')}")
+            log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}'", "success")
             
-            # Get the newly created team by name
-            team = next(team for team in org.get_teams() if team.name == team_name)
-            log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}' and IDP group mapping")
-            return team
+        # Handle IDP mapping for both new and existing teams
+        if map_idp_groups:
+            try:
+                # Remove existing members if any
+                members = list(team.get_members())
+                if members:
+                    log_and_print(f"Removing {len(members)} members from team '{team_name}' before setting IDP mapping")
+                    for member in members:
+                        try:
+                            team.remove_membership(member)
+                            log_and_print(f"Removed member '{member.login}' from team '{team_name}'")
+                        except Exception as e:
+                            log_and_print(f"Error removing member '{member.login}' from team: {str(e)}", "error")
+                            return None
+                    
+                    # Wait a moment for member removal to take effect
+                    time.sleep(2)
+                
+                # Set the IDP mapping
+                headers = {
+                    'Accept': 'application/vnd.github.v3+json',
+                    'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}',
+                    'Content-Type': 'application/json'
+                }
+                
+                data = {
+                    'idp_group_mapping': {
+                        'groups': [team_name],
+                        'group_id': team_name,
+                        'sync_group_attributes': True
+                    }
+                }
+                
+                import requests
+                url = f'https://api.github.com/orgs/{org_name}/teams/{team.slug}'
+                log_and_print(f"Setting IDP mapping for team '{team_name}'")
+                response = requests.patch(url, headers=headers, json=data, verify=False)
+                
+                if response.status_code == 200:
+                    log_and_print(f"Successfully set IDP mapping for team '{team_name}'", "success")
+                else:
+                    log_and_print(f"Failed to set IDP mapping for team '{team_name}': {response.status_code} - {response.text}", "error")
+                    return None
+                    
+            except Exception as e:
+                log_and_print(f"Error setting IDP mapping for team '{team_name}': {str(e)}", "error")
+                return None
+        
+        return team
             
     except Exception as e:
         log_and_print(f"Error creating/updating team '{team_name}' in '{org_name}': {str(e)}", "error")
