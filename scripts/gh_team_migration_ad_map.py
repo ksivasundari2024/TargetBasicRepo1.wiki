@@ -183,70 +183,38 @@ def user_exists_in_org(gh_client, org_name, username):
         log_and_print(f"Error checking user existence for '{username}': {str(e)}", "error")
         return False
 
-def set_team_idp_group(team, group_name):
-    """Map team to identity provider group in target organization using GitHub API
-    
+def set_team_idp_mapping(team_name, org_name, token):
+    """Set IDP group mapping for a team using direct API call
     Args:
-        team: GitHub team object
-        group_name: Identity provider group name (will use team name)
+        team_name: Name of the team
+        org_name: Name of the organization
+        token: GitHub token
     """
-    try:
-        # Get the organization
-        org = team.organization
-        
-        # Create the group mapping using the Teams API
-        headers = team._requester._Requester__connection.session.headers
-        api_url = f"{team._requester.base_url}/orgs/{org.login}/teams/{team.slug}/group-mapping"
-        
-        # Set up the group mapping payload
-        mapping_data = {
-            "groups": [
-                {
-                    "group_id": group_name,
-                    "group_name": group_name,
-                    "group_description": f"IDP group for GitHub team {team.name}"
-                }
-            ]
+    import requests
+    
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    data = {
+        'idp_group_mapping': {
+            'groups': [team_name],
+            'group_id': team_name,
+            'sync_group_attributes': True
         }
-        
-        # Get SSL certificate if provided
-        cert = None
-        if hasattr(team._requester._Requester__connection, 'cert'):
-            cert = team._requester._Requester__connection.cert
-        
-        # Make the API request to set group mapping
-        response = team._requester._Requester__connection.session.patch(
-            api_url,
-            json=mapping_data,
-            headers=headers,
-            cert=cert,
-            verify=True if cert else False
-        )
-        
-        if response.status_code in [200, 201]:
-            log_and_print(f"Successfully mapped team {team.name} to IDP group {group_name}", "success")
-        else:
-            # Fall back to description-based mapping if API call fails
-            current_description = team.description or ""
-            if f"[IDP_GROUP:{group_name}]" not in current_description:
-                new_description = f"{current_description} [IDP_GROUP:{group_name}]".strip()
-                team.edit(name=team.name, description=new_description)
-                log_and_print(f"API mapping not available. Added IDP group mapping to description for team {team.name}", "warning")
-            else:
-                log_and_print(f"IDP group mapping already exists in description for team {team.name}", "info")
-            
-    except Exception as e:
-        # Fall back to description-based mapping on any error
-        try:
-            current_description = team.description or ""
-            if f"[IDP_GROUP:{group_name}]" not in current_description:
-                new_description = f"{current_description} [IDP_GROUP:{group_name}]".strip()
-                team.edit(name=team.name, description=new_description)
-                log_and_print(f"API mapping failed. Added IDP group mapping to description for team {team.name}", "warning")
-            else:
-                log_and_print(f"IDP group mapping already exists in description for team {team.name}", "info")
-        except Exception as inner_e:
-            log_and_print(f"Error mapping IDP group for team {team.name}: {str(inner_e)}", "error")
+    }
+    
+    url = f'https://api.github.com/orgs/{org_name}/teams/{team_name}'
+    response = requests.patch(url, headers=headers, json=data, verify=False)
+    
+    if response.status_code == 200:
+        log_and_print(f"Successfully set IDP mapping for team '{team_name}' using direct API call")
+        return True
+    else:
+        log_and_print(f"Failed to set IDP mapping for team '{team_name}': {response.status_code} - {response.text}", "error")
+        return False
 
 def create_or_update_team(gh_target, org_name, team_name, description="", privacy="closed", map_idp_groups=False):
     """Create a new team or get existing team in target organization
@@ -263,7 +231,13 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
         try:
             team = next(team for team in org.get_teams() if team.name == team_name)
             log_and_print(f"Team '{team_name}' already exists in organization '{org_name}' with privacy '{team.privacy}'", "warning")
+            
+            # Add IDP group mapping for existing team if requested
+            if map_idp_groups:
+                set_team_idp_mapping(team_name, org_name, os.getenv("GH_TARGET_TOKEN"))
+            
             return team
+            
         except StopIteration:
             # Create team with IDP group mapping in a single API call
             headers = {
@@ -286,14 +260,15 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
                 }
             
             url = f'https://api.github.com/orgs/{org_name}/teams'
-            response = gh_target._Github__requester.requestJsonAndCheck(
+            response, _ = gh_target._Github__requester.requestJsonAndCheck(
                 'POST',
                 url,
                 headers=headers,
                 input=data
             )
+            log_and_print(f"POST response - Team ID: {response.get('id')} - Name: {response.get('name')}")
             
-            # Get the newly created team by name instead of ID
+            # Get the newly created team by name
             team = next(team for team in org.get_teams() if team.name == team_name)
             log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}' and IDP group mapping")
             return team
