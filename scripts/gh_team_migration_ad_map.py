@@ -263,28 +263,65 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
         try:
             team = next(team for team in org.get_teams() if team.name == team_name)
             log_and_print(f"Team '{team_name}' already exists in organization '{org_name}' with privacy '{team.privacy}'", "warning")
-            
-            # Map team to IDP group only if flag is set
-            if map_idp_groups:
-                set_team_idp_group(team, team_name)
             return team
-            
         except StopIteration:
-            team = org.create_team(
-                name=team_name,
-                description=description,
-                privacy=privacy
-            )
-            log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}'")
+            # Create team with IDP group mapping in a single API call
+            headers = {
+                'Accept': 'application/vnd.github.v3+json',
+                'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}'
+            }
             
-            # Map new team to IDP group only if flag is set
+            data = {
+                'name': team_name,
+                'description': description,
+                'privacy': privacy,
+                'notification_setting': 'notifications_enabled'
+            }
+            
             if map_idp_groups:
-                set_team_idp_group(team, team_name)
+                data['idp_group_mapping'] = {
+                    'groups': [team_name],
+                    'group_id': team_name,
+                    'sync_group_attributes': True
+                }
+            
+            url = f'https://api.github.com/orgs/{org_name}/teams'
+            response = gh_target._Github__requester.requestJsonAndCheck(
+                'POST',
+                url,
+                headers=headers,
+                input=data
+            )
+            
+            # Get the newly created team by name instead of ID
+            team = next(team for team in org.get_teams() if team.name == team_name)
+            log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}' and IDP group mapping")
             return team
             
     except Exception as e:
         log_and_print(f"Error creating/updating team '{team_name}' in '{org_name}': {str(e)}", "error")
         return None
+
+def delete_team(gh_target, org_name, team_name):
+    """Delete a team from the target organization
+    Args:
+        gh_target: GitHub instance for target organization
+        org_name: Name of target organization
+        team_name: Name of team to delete
+    """
+    try:
+        org = gh_target.get_organization(org_name)
+        try:
+            team = next(team for team in org.get_teams() if team.name == team_name)
+            team.delete()
+            log_and_print(f"Successfully deleted team '{team_name}' from organization '{org_name}'")
+            return True
+        except StopIteration:
+            log_and_print(f"Team '{team_name}' does not exist in organization '{org_name}'", "warning")
+            return False
+    except Exception as e:
+        log_and_print(f"Error deleting team '{team_name}' from '{org_name}': {str(e)}", "error")
+        return False
 
 def migrate_team_members(source_team, target_team, gh_target, target_org):
     """Migrate members from source team to target team"""
@@ -482,6 +519,7 @@ def parse_args():
     parser.add_argument('-o', '--output_folder', default='./output', help='Output folder for logs and summaries')
     parser.add_argument('--migrate-users', action='store_true', help='Migrate team members (default: False)')
     parser.add_argument('--map-idp-groups', action='store_true', help='Map teams to IDP groups (default: False)')
+    parser.add_argument('--delete-team', help='Delete specified team from target organization')
     return parser.parse_args()
 
 def main():
@@ -526,6 +564,11 @@ def main():
         
         # Parse teams list if provided
         teams_to_migrate = [t.strip() for t in args.teams.split(',')] if args.teams else None
+        
+        # If delete-team is specified, delete the team and exit
+        if args.delete_team:
+            delete_team(gh_target, args.target_org, args.delete_team)
+            return
         
         # Start migration
         migrate_teams(

@@ -1,2 +1,2 @@
-source_org/Capgemini-test-repo1::target_org/TEST-Capgemini-test-repo1::topic1,topic2
-source_org/TEST-capgemini-migration-utilities::target_org/TEST-capgemini-migration-utilities::topic1,topic2,topic3
+source_org/Capgemini-test-repo1::target_org/TEST-Capgemini-test-repo1
+source_org/TEST-capgemini-migration-utilities::target_org/TEST-capgemini-migration-utilities
