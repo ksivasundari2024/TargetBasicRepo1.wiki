@@ -437,6 +437,45 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
         log_and_print(f"Error creating/updating team '{team_name}' in '{org_name}': {str(e)}", "error")
         return None
 
+def set_team_parent(gh_target, org_name, team, parent_team):
+    """Set parent team for a team
+    Args:
+        gh_target: GitHub instance for target organization
+        org_name: Name of target organization
+        team: Team to set parent for
+        parent_team: Parent team
+    Returns:
+        bool: True if successful, False otherwise
+    """
+    try:
+        # Debug information
+        log_and_print(f"Setting parent team - Team: {team.name} (ID: {team.id}), Parent: {parent_team.name} (ID: {parent_team.id})")
+        
+        # Use the PyGithub library's edit method to set the parent
+        team.edit(name=team.name, parent_team_id=parent_team.id)
+        log_and_print(f"Successfully set parent team '{parent_team.name}' for team '{team.name}'", "success")
+        return True
+            
+    except Exception as e:
+        log_and_print(f"Error setting parent team: {str(e)}", "error")
+        return False
+
+def get_team_by_name(gh_target, org_name, team_name):
+    """Get team by name from organization
+    Args:
+        gh_target: GitHub instance for target organization
+        org_name: Name of target organization
+        team_name: Name of team to find
+    Returns:
+        Team object if found, None otherwise
+    """
+    try:
+        org = gh_target.get_organization(org_name)
+        return next((team for team in org.get_teams() if team.name == team_name), None)
+    except Exception as e:
+        log_and_print(f"Error getting team '{team_name}': {str(e)}", "error")
+        return None
+
 def migrate_team_members(source_team, target_team, gh_target, target_org):
     """Migrate members from source team to target team"""
     try:
@@ -507,7 +546,7 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             'member_details': [f"Error: {str(e)}"]
         }
 
-def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate=None, migrate_users=False, map_idp_groups=False):
+def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate=None, migrate_users=False, map_idp_groups=False, migrate_parent_child=False):
     """Migrate teams from source to target organization"""
     try:
         source_org_obj = gh_source.get_organization(source_org)
@@ -517,6 +556,8 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
         if not teams_to_migrate:
             teams_to_migrate = [team.slug for team in source_org_obj.get_teams()]
         
+        # log_and_print(f"Teams to migrate: {', '.join(teams_to_migrate)}")
+        # First pass: Create all teams
         for team_name in teams_to_migrate:
             try:
                 source_team = source_org_obj.get_team_by_slug(team_name)
@@ -538,10 +579,10 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                 target_team = create_or_update_team(
                     gh_target,
                     target_org,
-                    source_team.name,
-                    description=source_team.description or "",
-                    privacy=source_team.privacy,
-                    map_idp_groups=map_idp_groups
+                    team_name,
+                    source_team.description or "",
+                    source_team.privacy,
+                    map_idp_groups
                 )
                 
                 if target_team:
@@ -585,6 +626,33 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                     'idp_mapping_status': 'failed' if map_idp_groups else 'not_attempted'
                 }
         
+        # Second pass: Set up parent-child relationships
+        if migrate_parent_child:
+            log_and_print("Setting up parent-child relationships")
+            for team_name in teams_to_migrate:
+                try:
+                    source_team = source_org_obj.get_team_by_slug(team_name)
+                    target_team = get_team_by_name(gh_target, target_org, team_name)
+                    
+                    # Get parent team from source
+                    parent = source_team.parent
+                    if parent:
+                        parent_name = parent.slug
+                        
+                        # Find parent team in target org
+                        target_parent = get_team_by_name(gh_target, target_org, parent_name)
+                        if target_parent:
+                            log_and_print(f"Setting parent team '{target_parent.name}' for team '{target_team.name}'")
+                            set_team_parent(gh_target, target_org, target_team, target_parent)
+                        else:
+                            log_and_print(f"Parent team '{parent_name}' not found in target organization", "warning")
+                
+                except Exception as e:
+                    log_and_print(f"Error processing parent team for '{team_name}': {str(e)}", "error")
+                    continue
+        else:
+            log_and_print("Skipping parent-child relationship migration (--migrate-parent-child not specified)")
+        
         successful_migrations = [team for team, status in migration_status.items() if status == "success"]
         failed_migrations = [team for team, status in migration_status.items() if status != "success"]
         
@@ -597,11 +665,11 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
             migration_details
         )
         
-        return migration_status
+        return all(status == "success" for status in migration_status.values())
             
     except RateLimitExceededException:
         handle_rate_limit(gh_source)
-        return migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate, migrate_users, map_idp_groups)
+        return migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate, migrate_users, map_idp_groups, migrate_parent_child)
     except Exception as e:
         log_and_print(f"Error during team migration: {str(e)}", "error")
         return {}
@@ -633,6 +701,7 @@ def parse_args():
     parser.add_argument('-o', '--output_folder', default='./output', help='Output folder for logs and summaries')
     parser.add_argument('--migrate-users', action='store_true', help='Migrate team members (default: False)')
     parser.add_argument('--map-idp-groups', action='store_true', help='Map teams to IDP groups (default: False)')
+    parser.add_argument('--migrate-parent-child', action='store_true', help='Migrate parent-child relationships between teams (default: False)')
     
     return parser.parse_args()
 
@@ -687,8 +756,9 @@ def main():
             args.target_org,
             args.output_folder,
             teams_to_migrate,
-            migrate_users=args.migrate_users,
-            map_idp_groups=args.map_idp_groups
+            args.migrate_users,
+            args.map_idp_groups,
+            args.migrate_parent_child
         )
         
     except Exception as e:
