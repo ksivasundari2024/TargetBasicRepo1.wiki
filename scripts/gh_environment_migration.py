@@ -21,6 +21,7 @@ import urllib3
 from github import Github
 from github.GithubException import GithubException
 import base64
+import time
 
 # Suppress SSL warnings
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -30,6 +31,33 @@ SOURCE_GITHUB_URL = "https://api.github.com"
 TARGET_GITHUB_URL = "https://api.github.com"
 SOURCE_VERIFY_SSL = None  # Will be set in main()
 TARGET_VERIFY_SSL = None  # Will be set in main()
+
+# Add utility function for formatting at the module level for reuse 
+def format_json_for_log(data):
+    """Format JSON data to a simplified string representation for logging"""
+    if not data:
+        return "{}"
+    
+    # For simple data, just return the string
+    if len(json.dumps(data)) < 40:
+        return json.dumps(data)
+    
+    # For complex data structures, create a summary
+    if isinstance(data, dict):
+        summary = []
+        for key, value in data.items():
+            if isinstance(value, list) and len(value) > 0:
+                summary.append(f"{key}=[{len(value)} items]")
+            elif isinstance(value, dict) and value:
+                summary.append(f"{key}={{...}}")
+            else:
+                summary.append(f"{key}={value}")
+        
+        return "{" + ", ".join(summary) + "}"
+    elif isinstance(data, list):
+        return f"[{len(data)} items]"
+    else:
+        return str(data)
 
 def setup_logging(output_folder):
     """Setup logging configuration"""
@@ -59,21 +87,27 @@ def log_and_print(message, log_level='info'):
     
     log_datetime = datetime.now().strftime('%d%b%Y_%H%M%S')
     
-    # Clear any previous line and print the new message
-    if log_level.lower() == 'error':
-        logging.error(f": {message}")
-        print(f"{RED}{log_datetime}: ERROR: {message}{RESET}")
-    elif log_level.lower() == 'success':
-        logging.info(f": {message}")
-        print(f"{GREEN}{log_datetime}: SUCCESS: {message}{RESET}")
-    elif log_level.lower() == 'warning':
-        logging.warning(f": {message}")
-        print(f"{ORANGE}{log_datetime}: WARNING: {message}{RESET}")
-    else:
-        logging.info(f": {message}")
-        print(f"{log_datetime}: INFO: {message}")
+    # Truncate long messages for console display
+    console_message = message
+    if len(console_message) > 80:  
+        console_message = console_message[:77] + "..."
     
-    # Ensure cursor is at the start of a new line
+    # Format the message with level and timestamp
+    if log_level.lower() == 'error':
+        logging.error(f"{message}")
+        formatted_message = f"{RED}{log_datetime}: ERROR: {console_message}{RESET}"
+    elif log_level.lower() == 'success':
+        logging.info(f"{message}")
+        formatted_message = f"{GREEN}{log_datetime}: SUCCESS: {console_message}{RESET}"
+    elif log_level.lower() == 'warning':
+        logging.warning(f"{message}")
+        formatted_message = f"{ORANGE}{log_datetime}: WARNING: {console_message}{RESET}"
+    else:
+        logging.info(f"{message}")
+        formatted_message = f"{log_datetime}: INFO: {console_message}"
+    
+    # Print the message and ensure we end with a newline
+    print(formatted_message, end='\n')
     sys.stdout.flush()
 
 def get_environments(repo, token):
@@ -108,7 +142,6 @@ def get_environments(repo, token):
             wait_timer = 0
             prevent_self_review = False
             reviewers = []
-            
             # Process protection rules array if it exists
             if 'protection_rules' in env and env['protection_rules']:
                 for rule in env['protection_rules']:
@@ -117,25 +150,56 @@ def get_environments(repo, token):
                         wait_timer = rule.get('wait_timer', 0)
                         log_and_print(f"Found wait timer: {wait_timer} minutes for environment {env['name']}", 'info')
                     
+                    log_and_print(f"=== rule : {rule}", 'info')
                     # Extract reviewers and prevent_self_review setting
                     if rule.get('type') == 'required_reviewers':
                         prevent_self_review = rule.get('prevent_self_review', False)
-                        
+                        log_and_print(f"Found prevent_self_review: {prevent_self_review} for environment {env['name']}", 'info')
                         # Process reviewers
                         if 'reviewers' in rule and rule['reviewers']:
+                            log_and_print(f"Found reviewers array in rule: {rule['reviewers']}", 'info')
                             for reviewer_obj in rule['reviewers']:
+                                log_and_print(f"Processing reviewer object: {reviewer_obj}", 'info')
+                                # The reviewer object structure in the GitHub API:
+                                # { 'type': 'User'|'Team', 'reviewer': {...} }
                                 reviewer_type = reviewer_obj.get('type')
-                                reviewer_data = reviewer_obj.get('reviewer', {})
                                 
-                                if reviewer_type and reviewer_data and 'id' in reviewer_data:
-                                    reviewers.append({
-                                        'type': reviewer_type,
-                                        'id': reviewer_data['id']
-                                    })
+                                # Direct access to reviewer might work in some cases
+                                if 'reviewer' in reviewer_obj:
+                                    reviewer_data = reviewer_obj.get('reviewer', {})
+                                    log_and_print(f"Found reviewer data from 'reviewer' field: {reviewer_data}", 'info')
+                                else:
+                                    # GitHub may directly include reviewer data at the top level
+                                    reviewer_data = reviewer_obj
+                                    log_and_print(f"Using reviewer object directly: {reviewer_data}", 'info')
+                                
+                                if reviewer_type:
+                                    reviewer_info = {
+                                        'type': reviewer_type
+                                    }
+                                    
+                                    # Different fields might be present depending on if it's a User or Team
+                                    # For API compatibility, try to use ID first, then fall back to name/login
+                                    if 'id' in reviewer_data:
+                                        reviewer_info['id'] = reviewer_data['id']
+                                        log_and_print(f"Using ID for reviewer: {reviewer_data['id']}", 'info')
+                                    elif 'login' in reviewer_data:
+                                        reviewer_info['name'] = reviewer_data['login']
+                                        log_and_print(f"Using login for reviewer: {reviewer_data['login']}", 'info')
+                                    elif 'name' in reviewer_data:
+                                        reviewer_info['name'] = reviewer_data['name']
+                                        log_and_print(f"Using name for reviewer: {reviewer_data['name']}", 'info')
+                                    else:
+                                        log_and_print(f"No valid identifier (id, login, name) found for reviewer: {reviewer_data}", 'warning')
+                                        continue
+                                    
+                                    reviewers.append(reviewer_info)
+                                else:
+                                    log_and_print(f"No reviewer type found in object: {reviewer_obj}", 'warning')
                             
                             log_and_print(f"Found {len(reviewers)} required reviewers for environment {env['name']}", 'info')
-            
-            # Extract deployment branch policy
+             
+             # Extract deployment branch policy
             branch_policy = None
             if 'deployment_branch_policy' in env and env['deployment_branch_policy']:
                 branch_policy = {
@@ -161,6 +225,12 @@ def get_environments(repo, token):
         return environments
     except requests.exceptions.RequestException as e:
         log_and_print(f"Network error accessing environments for {repo}: {str(e)}", 'error')
+        return None
+    except Exception as e:
+        if e.response.status_code == 500:
+            log_and_print(f"Internal Server Error: {e.response.text}", 'error')
+        else:
+            log_and_print(f"Error accessing environments for {repo}: {str(e)}", 'error')
         return None
 
 def get_environment_variables(repo, env_name, token):
@@ -193,65 +263,221 @@ def get_environment_secrets(repo, env_name, token):
         log_and_print(f"Error fetching environment secrets: {str(e)}", 'error')
         return []
 
-def create_environment(repo, env_name, env_config, token):
-    """Create or update an environment using REST API"""
+def create_environment(repo, env_name, config, token, cert_path=None):
+    """Create or update an environment in the target repository"""
+    # Log what we're about to do
+    log_and_print(f"Creating environment {env_name} with config: wait_timer={config.get('wait_timer', 0)}, reviewers={len(config.get('reviewers', []))}", 'info')
+    
+    url = f"{TARGET_GITHUB_URL}/repos/{repo}/environments/{env_name}"
+    
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
+    }
+    
+    # Create the full payload with all settings at once
+    # GitHub API expects a specific structure for protection rules
+    payload = {
+        'can_admins_bypass': config.get('can_admins_bypass', True)
+    }
+    
+    # Add wait timer if present
+    if config.get('wait_timer', 0) > 0:
+        payload['wait_timer'] = config['wait_timer']
+        log_and_print(f"Adding wait_timer of {config['wait_timer']} minutes to payload", 'info')
+    
+    # Add reviewers if present
+    if config.get('reviewers') and len(config['reviewers']) > 0:
+        payload['reviewers'] = config['reviewers']
+        
+        # Only set prevent_self_review if we have reviewers
+        if config.get('prevent_self_review') is not None:
+            payload['prevent_self_review'] = config['prevent_self_review']
+            
+        log_and_print(f"Adding {len(config['reviewers'])} reviewers with prevent_self_review={config.get('prevent_self_review')} to payload", 'info')
+    
+    # Add deployment branch policy if present
+    if config.get('deployment_branch_policy'):
+        payload['deployment_branch_policy'] = config['deployment_branch_policy']
+        log_and_print(f"Adding branch policy to payload", 'info')
+    
+    log_and_print(f"API Request URL: {url}", 'info')
+    log_and_print(f"API Request Payload: {format_json_for_log(payload)}", 'info')
+    
+    max_retries = 3
+    retry_count = 0
+    
+    while retry_count < max_retries:
+        try:
+            if cert_path:
+                response = requests.put(url, headers=headers, json=payload, verify=cert_path)
+            else:
+                response = requests.put(url, headers=headers, json=payload)
+        
+            # Process response
+            if response.status_code in [200, 201]:
+                response_data = response.json()
+                # Only show first 100 chars of response for logging to prevent line overlapping
+                response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+                log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+                
+                # If we got here, the environment was created successfully
+                log_and_print(f"Successfully created/updated environment {env_name}", 'success')
+                return True
+                
+            else:
+                log_and_print(f"Error: API call failed with status {response.status_code}", 'error')
+                log_and_print(f"Error details: {response.text}", 'error')
+                return False
+        except requests.exceptions.HTTPError as e:
+            if e.response.status_code == 500:
+                retry_count += 1
+                log_and_print(f"Received 500 error, retrying ({retry_count}/{max_retries}): {e.response.text[:80]}...", 'warning')
+                time.sleep(2)  # Wait before retrying
+                if retry_count >= max_retries:
+                    log_and_print(f"Error creating environment {env_name} after {max_retries} retries: {str(e)}", 'error')
+                    return False
+            else:
+                log_and_print(f"Error creating environment {env_name}: {str(e)}", 'error')
+                
+                # If we got a 422 error, try to create with just the admins bypass setting
+                if e.response.status_code == 422:
+                    log_and_print(f"Received 422 error, trying to create with minimal settings", 'warning')
+                    return create_environment_incrementally(repo, env_name, config, token, cert_path)
+                
+                return False
+        except Exception as e:
+            log_and_print(f"Unexpected error creating environment {env_name}: {str(e)}", 'error')
+            return False
+    
+    return False  # Should not reach here
+
+def create_environment_incrementally(repo, env_name, config, token, cert_path=None):
+    """Create environment with incremental updates for each setting"""
+    log_and_print(f"Creating environment {env_name} incrementally", 'info')
+    
+    url = f"{TARGET_GITHUB_URL}/repos/{repo}/environments/{env_name}"
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
+    }
+    
+    # Start with just the basic environment configuration
+    basic_payload = {
+        'can_admins_bypass': config.get('can_admins_bypass', True)
+    }
+    
+    log_and_print(f"Creating basic environment with payload: {format_json_for_log(basic_payload)}", 'info')
+    
     try:
-        url = f"{TARGET_GITHUB_URL}/repos/{repo}/environments/{env_name}"
-        headers = {
-            "Accept": "application/vnd.github.v3+json",
-            "Authorization": f"token {token}"
-        }
-        
-        # Log what we're sending to the API
-        log_and_print(f"Creating environment {env_name} with config: wait_timer={env_config.get('wait_timer', 0)}, reviewers={len(env_config.get('reviewers', []))}", 'info')
-        
-        # Create a proper payload for the API
-        payload = {
-            'can_admins_bypass': env_config.get('can_admins_bypass', True)
-        }
-        
-        # Wait timer
-        if 'wait_timer' in env_config and env_config['wait_timer'] > 0:
-            payload['wait_timer'] = env_config['wait_timer']
-            log_and_print(f"Setting wait timer to {env_config['wait_timer']} minutes for {env_name}", 'info')
-            
-        # Reviewers and prevent_self_review
-        has_reviewers = 'reviewers' in env_config and env_config['reviewers']
-        if has_reviewers:
-            payload['reviewers'] = env_config['reviewers']
-            log_and_print(f"Setting {len(env_config['reviewers'])} reviewers for {env_name}", 'info')
-            
-            # Only set prevent_self_review if we have reviewers
-            if 'prevent_self_review' in env_config and env_config['prevent_self_review']:
-                payload['prevent_self_review'] = env_config['prevent_self_review']
-                log_and_print(f"Enabling prevent_self_review for {env_name}", 'info')
+        if cert_path:
+            response = requests.put(url, headers=headers, json=basic_payload, verify=cert_path)
         else:
-            # If no reviewers, don't set prevent_self_review regardless
-            log_and_print(f"Skipping prevent_self_review for {env_name} because no reviewers are present", 'warning')
-            
-        # Deployment branch policy
-        if 'deployment_branch_policy' in env_config and env_config['deployment_branch_policy']:
-            payload['deployment_branch_policy'] = env_config['deployment_branch_policy']
-            log_and_print(f"Setting branch deployment policy for {env_name}", 'info')
-        
-        response = requests.put(url, headers=headers, json=payload, verify=TARGET_VERIFY_SSL)
-        
-        # Log the request and response for debugging
-        log_and_print(f"API Request URL: {url}", 'info')
-        log_and_print(f"API Request Payload: {json.dumps(payload)}", 'info')
-        
-        # Log response status and any error message
-        if response.status_code >= 400:
-            log_and_print(f"Error response from API: {response.status_code} - {response.text}", 'error')
-        else:
-            log_and_print(f"API Response: {response.status_code} - {response.text[:100]}...", 'info')
+            response = requests.put(url, headers=headers, json=basic_payload)
         
         response.raise_for_status()
-        log_and_print(f"Successfully created/updated environment {env_name}", 'success')
-        return True
+        # Only show first 100 chars of response for logging to prevent line overlapping
+        response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+        log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+        log_and_print(f"Basic environment created successfully", 'info')
     except Exception as e:
-        log_and_print(f"Error creating environment {env_name}: {str(e)}", 'error')
+        log_and_print(f"Error creating basic environment: {str(e)}", 'error')
         return False
+    
+    # Add a small delay between API calls to avoid rate limiting
+    time.sleep(1)
+    
+    # Now try each setting separately
+    success = True
+    
+    # Try wait timer
+    if config.get('wait_timer', 0) > 0:
+        wait_timer_payload = {
+            'wait_timer': config['wait_timer']
+        }
+        
+        log_and_print(f"Setting wait timer with payload: {format_json_for_log(wait_timer_payload)}", 'info')
+        
+        try:
+            if cert_path:
+                response = requests.put(url, headers=headers, json=wait_timer_payload, verify=cert_path)
+            else:
+                response = requests.put(url, headers=headers, json=wait_timer_payload)
+            
+            response.raise_for_status()
+            # Only show first 100 chars of response for logging to prevent line overlapping
+            response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+            log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+            log_and_print(f"Wait timer set successfully", 'info')
+        except Exception as e:
+            log_and_print(f"Error setting wait timer: {str(e)}", 'warning')
+            success = False
+        
+        # Add a small delay between API calls to avoid rate limiting
+        time.sleep(1)
+    
+    # Try reviewers
+    if config.get('reviewers') and len(config['reviewers']) > 0:
+        reviewers_payload = {
+            'reviewers': config['reviewers']
+        }
+        
+        # Only add prevent_self_review if we have reviewers
+        if config.get('prevent_self_review') is not None:
+            reviewers_payload['prevent_self_review'] = config['prevent_self_review']
+        
+        log_and_print(f"Setting reviewers with payload: {format_json_for_log(reviewers_payload)}", 'info')
+        
+        try:
+            if cert_path:
+                response = requests.put(url, headers=headers, json=reviewers_payload, verify=cert_path)
+            else:
+                response = requests.put(url, headers=headers, json=reviewers_payload)
+            
+            response.raise_for_status()
+            # Only show first 100 chars of response for logging to prevent line overlapping
+            response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+            log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+            log_and_print(f"Reviewers set successfully", 'info')
+        except Exception as e:
+            log_and_print(f"Error setting reviewers: {str(e)}", 'warning')
+            success = False
+            
+        # Add a small delay between API calls to avoid rate limiting
+        time.sleep(1)
+    
+    # Try branch policy
+    if config.get('deployment_branch_policy'):
+        branch_policy_payload = {
+            'deployment_branch_policy': config['deployment_branch_policy']
+        }
+        
+        log_and_print(f"Setting branch policy with payload: {format_json_for_log(branch_policy_payload)}", 'info')
+        
+        try:
+            if cert_path:
+                response = requests.put(url, headers=headers, json=branch_policy_payload, verify=cert_path)
+            else:
+                response = requests.put(url, headers=headers, json=branch_policy_payload)
+            
+            response.raise_for_status()
+            # Only show first 100 chars of response for logging to prevent line overlapping
+            response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+            log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+            log_and_print(f"Branch policy set successfully", 'info')
+        except Exception as e:
+            log_and_print(f"Error setting branch policy: {str(e)}", 'warning')
+            success = False
+        
+        # Add a small delay after API call to avoid rate limiting
+        time.sleep(1)
+    
+    if success:
+        log_and_print(f"Successfully created/updated environment {env_name} with all settings", 'success')
+    else:
+        log_and_print(f"Environment {env_name} created but some settings could not be applied", 'warning')
+    
+    return success
 
 def create_environment_variable(repo, env_name, var_name, var_value, token):
     """Create an environment variable using REST API"""
@@ -311,18 +537,287 @@ def create_environment_secret(repo, env_name, secret_name, token):
         log_and_print(f"Error creating environment secret {secret_name}: {str(e)}", 'error')
         return False
 
-def migrate_environment(source_repo, target_repo, env_name, env_data, source_token, target_token):
-    """Migrate a single environment with its variables, secrets, and protection rules"""
-    
-    # Create environment with protection rules
-    protection_rules = {
-        "wait_timer": env_data.get('wait_timer', 0),
-        "prevent_self_review": env_data.get('prevent_self_review', False),
-        "reviewers": env_data.get('reviewers', []),
-        "deployment_branch_policy": env_data.get('deployment_branch_policy', None)
+def get_user_id_by_login(login, token, cert_path=None):
+    """Get a user's ID by their login name using the GitHub API"""
+    url = f"{TARGET_GITHUB_URL}/users/{login}"
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
     }
     
-    if not create_environment(target_repo, env_name, protection_rules, target_token):
+    try:
+        if cert_path:
+            response = requests.get(url, headers=headers, verify=cert_path)
+        else:
+            response = requests.get(url, headers=headers)
+        
+        response.raise_for_status()
+        user_data = response.json()
+        if 'id' in user_data:
+            log_and_print(f"Found ID {user_data['id']} for user {login}", 'info')
+            return user_data['id']
+        else:
+            log_and_print(f"User found but no ID returned for {login}", 'warning')
+            return None
+    except Exception as e:
+        log_and_print(f"Error getting user ID for {login}: {str(e)}", 'error')
+        return None
+
+def get_team_id_by_name(org, team_name, token, cert_path=None):
+    """Get a team's ID by its name using the GitHub API"""
+    # First, get all teams in the org
+    url = f"{TARGET_GITHUB_URL}/orgs/{org}/teams"
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
+    }
+    
+    try:
+        if cert_path:
+            response = requests.get(url, headers=headers, verify=cert_path)
+        else:
+            response = requests.get(url, headers=headers)
+        
+        response.raise_for_status()
+        teams = response.json()
+        
+        # Look for the matching team name
+        for team in teams:
+            if team.get('name') == team_name or team.get('slug') == team_name:
+                log_and_print(f"Found ID {team['id']} for team {team_name} in org {org}", 'info')
+                return team['id']
+        
+        log_and_print(f"No team found with name {team_name} in org {org}", 'warning')
+        return None
+    except Exception as e:
+        log_and_print(f"Error getting team ID for {team_name} in org {org}: {str(e)}", 'error')
+        return None
+
+def get_user_login_by_id(user_id, token, cert_path=None):
+    """Get a user's login by their ID using the GitHub API"""
+    # GitHub API doesn't have a direct endpoint to get user by ID
+    # We'll need to use the GraphQL API for this
+    url = f"{SOURCE_GITHUB_URL}/graphql"
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
+    }
+    
+    # GraphQL query to get user login by ID
+    query = """
+    query($id: ID!) {
+      node(id: $id) {
+        ... on User {
+          login
+        }
+      }
+    }
+    """
+    
+    # Convert numeric ID to base64 encoded GraphQL ID format
+    # GitHub's GraphQL API uses base64 encoded IDs in the format "04:User12345"
+    graphql_id = f"04:User{user_id}"
+    encoded_id = base64.b64encode(graphql_id.encode()).decode()
+    
+    variables = {
+        "id": encoded_id
+    }
+    
+    payload = {
+        "query": query,
+        "variables": variables
+    }
+    
+    try:
+        if cert_path:
+            response = requests.post(url, headers=headers, json=payload, verify=cert_path)
+        else:
+            response = requests.post(url, headers=headers, json=payload)
+        
+        response.raise_for_status()
+        result = response.json()
+        
+        if result.get('data') and result['data'].get('node') and result['data']['node'].get('login'):
+            login = result['data']['node']['login']
+            log_and_print(f"Found login {login} for user ID {user_id}", 'info')
+            return login
+        else:
+            log_and_print(f"User ID {user_id} found but no login returned", 'warning')
+            return None
+    except Exception as e:
+        log_and_print(f"Error getting user login for ID {user_id}: {str(e)}", 'error')
+        return None
+
+def get_team_name_by_id(org, team_id, token, cert_path=None):
+    """Get a team's name by its ID using the GitHub API"""
+    # GitHub API doesn't have a direct endpoint to get team by ID
+    # We'll need to use the GraphQL API for this
+    url = f"{SOURCE_GITHUB_URL}/graphql"
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
+    }
+    
+    # GraphQL query to get team name by ID
+    query = """
+    query($id: ID!) {
+      node(id: $id) {
+        ... on Team {
+          name
+          slug
+        }
+      }
+    }
+    """
+    
+    # Convert numeric ID to base64 encoded GraphQL ID format
+    # GitHub's GraphQL API uses base64 encoded IDs in the format "04:Team12345"
+    graphql_id = f"04:Team{team_id}"
+    encoded_id = base64.b64encode(graphql_id.encode()).decode()
+    
+    variables = {
+        "id": encoded_id
+    }
+    
+    payload = {
+        "query": query,
+        "variables": variables
+    }
+    
+    try:
+        if cert_path:
+            response = requests.post(url, headers=headers, json=payload, verify=cert_path)
+        else:
+            response = requests.post(url, headers=headers, json=payload)
+        
+        response.raise_for_status()
+        result = response.json()
+        
+        if result.get('data') and result['data'].get('node'):
+            team_data = result['data']['node']
+            if team_data.get('name'):
+                log_and_print(f"Found name {team_data['name']} for team ID {team_id}", 'info')
+                return team_data['name']
+            elif team_data.get('slug'):
+                log_and_print(f"Found slug {team_data['slug']} for team ID {team_id}", 'info')
+                return team_data['slug']
+        
+        log_and_print(f"Team ID {team_id} found but no name returned", 'warning')
+        return None
+    except Exception as e:
+        log_and_print(f"Error getting team name for ID {team_id}: {str(e)}", 'error')
+        return None
+
+def migrate_environment(source_repo, target_repo, env_name, env_data, source_token, target_token):
+    log_and_print(f"Migrating environment: {env_name}", 'info')
+    
+    # Get the protection rules from environment data
+    # In our flattened structure we already have these fields ready to use
+    wait_timer = env_data.get('wait_timer', 0)
+    prevent_self_review = env_data.get('prevent_self_review', False)
+    source_reviewers = env_data.get('reviewers', [])
+    branch_policy = env_data.get('deployment_branch_policy', None)
+    can_admins_bypass = env_data.get('can_admins_bypass', True)
+    
+    log_and_print(f"Full environment data: {format_json_for_log(env_data)}", 'info')
+    
+    # Process reviewers - always lookup IDs in target environment based on names/logins
+    target_reviewers = []
+    source_org = source_repo.split('/')[0]
+    target_org = target_repo.split('/')[0]
+    
+    for reviewer in source_reviewers:
+        reviewer_type = reviewer.get('type')
+        
+        if reviewer_type == 'User':
+            # For users, prioritize login name and look up ID
+            if 'name' in reviewer:
+                login = reviewer['name']
+                log_and_print(f"Looking up ID for user login: {login}", 'info')
+                
+                # Look up the user ID in the target GitHub instance
+                user_id = get_user_id_by_login(login, target_token, TARGET_VERIFY_SSL)
+                if user_id:
+                    target_reviewers.append({'type': reviewer_type, 'id': user_id})
+                else:
+                    # Fallback to using login name if ID lookup fails
+                    target_reviewers.append({'type': reviewer_type, 'name': login})
+                    log_and_print(f"Using login name as fallback: {login}", 'warning')
+            elif 'id' in reviewer:
+                # If we only have ID, try to get the login from the source GitHub
+                id = reviewer['id']
+                log_and_print(f"Only have ID {id} for user, attempting to get login name", 'info')
+                
+                # Try to get the login name from the source GitHub
+                login = get_user_login_by_id(id, source_token, SOURCE_VERIFY_SSL)
+                if login:
+                    # Now look up the ID in the target GitHub
+                    user_id = get_user_id_by_login(login, target_token, TARGET_VERIFY_SSL)
+                    if user_id:
+                        target_reviewers.append({'type': reviewer_type, 'id': user_id})
+                    else:
+                        # Fallback to using login name if ID lookup fails
+                        target_reviewers.append({'type': reviewer_type, 'name': login})
+                        log_and_print(f"Using login name as fallback: {login}", 'warning')
+                else:
+                    # If we can't get the login, use the ID directly as a last resort
+                    target_reviewers.append({'type': reviewer_type, 'id': id})
+                    log_and_print(f"Using ID directly as last resort: {id}", 'warning')
+        
+        elif reviewer_type == 'Team':
+            # For teams, prioritize team name and look up ID
+            if 'name' in reviewer:
+                team_name = reviewer['name']
+                log_and_print(f"Looking up ID for team name: {team_name} in org {target_org}", 'info')
+                
+                # Look up the team ID in the target GitHub instance
+                team_id = get_team_id_by_name(target_org, team_name, target_token, TARGET_VERIFY_SSL)
+                if team_id:
+                    target_reviewers.append({'type': reviewer_type, 'id': team_id})
+                else:
+                    # Fallback to using name if ID lookup fails
+                    target_reviewers.append({'type': reviewer_type, 'name': team_name})
+                    log_and_print(f"Using team name as fallback: {team_name}", 'warning')
+            elif 'id' in reviewer:
+                # If we only have ID, try to get the name from the source GitHub
+                id = reviewer['id']
+                log_and_print(f"Only have ID {id} for team, attempting to get team name", 'info')
+                
+                # Try to get the team name from the source GitHub
+                team_name = get_team_name_by_id(source_org, id, source_token, SOURCE_VERIFY_SSL)
+                if team_name:
+                    # Now look up the ID in the target GitHub
+                    team_id = get_team_id_by_name(target_org, team_name, target_token, TARGET_VERIFY_SSL)
+                    if team_id:
+                        target_reviewers.append({'type': reviewer_type, 'id': team_id})
+                    else:
+                        # Fallback to using name if ID lookup fails
+                        target_reviewers.append({'type': reviewer_type, 'name': team_name})
+                        log_and_print(f"Using team name as fallback: {team_name}", 'warning')
+                else:
+                    # If we can't get the name, use the ID directly as a last resort
+                    target_reviewers.append({'type': reviewer_type, 'id': id})
+                    log_and_print(f"Using ID directly as last resort: {id}", 'warning')
+    
+    log_and_print(f"Processed {len(source_reviewers)} source reviewers into {len(target_reviewers)} target reviewers", 'info')
+    
+    # Create environment config object with the protection rules
+    protection_rules = {
+        "wait_timer": wait_timer,
+        "reviewers": target_reviewers,
+        "prevent_self_review": prevent_self_review,
+        "can_admins_bypass": can_admins_bypass
+    }
+    
+    # Add branch policy if it exists
+    if branch_policy:
+        protection_rules["deployment_branch_policy"] = branch_policy
+        log_and_print(f"Found branch policy: {branch_policy}", 'info')
+    
+    log_and_print(f"Final environment configuration: {format_json_for_log(protection_rules)}", 'info')
+    
+    # Create environment with protection rules - Use incremental approach for better success with complex settings
+    if not create_environment_incrementally(target_repo, env_name, protection_rules, target_token, cert_path=TARGET_VERIFY_SSL):
         log_and_print(f"Failed to create environment {env_name} in target repository", 'error')
         return False
     
