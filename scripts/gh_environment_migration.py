@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 GitHub Repository Environment Migration Utility
 
@@ -99,15 +98,62 @@ def get_environments(repo, token):
             
         response.raise_for_status()
         
+        # Log raw response for debugging
+        log_and_print(f"Environments response received for {repo}", 'info')
+        
         # Convert response to dictionary with environment name as key
         environments = {}
         for env in response.json().get('environments', []):
+            # Initialize environment settings
+            wait_timer = 0
+            prevent_self_review = False
+            reviewers = []
+            
+            # Process protection rules array if it exists
+            if 'protection_rules' in env and env['protection_rules']:
+                for rule in env['protection_rules']:
+                    # Extract wait timer
+                    if rule.get('type') == 'wait_timer':
+                        wait_timer = rule.get('wait_timer', 0)
+                        log_and_print(f"Found wait timer: {wait_timer} minutes for environment {env['name']}", 'info')
+                    
+                    # Extract reviewers and prevent_self_review setting
+                    if rule.get('type') == 'required_reviewers':
+                        prevent_self_review = rule.get('prevent_self_review', False)
+                        
+                        # Process reviewers
+                        if 'reviewers' in rule and rule['reviewers']:
+                            for reviewer_obj in rule['reviewers']:
+                                reviewer_type = reviewer_obj.get('type')
+                                reviewer_data = reviewer_obj.get('reviewer', {})
+                                
+                                if reviewer_type and reviewer_data and 'id' in reviewer_data:
+                                    reviewers.append({
+                                        'type': reviewer_type,
+                                        'id': reviewer_data['id']
+                                    })
+                            
+                            log_and_print(f"Found {len(reviewers)} required reviewers for environment {env['name']}", 'info')
+            
+            # Extract deployment branch policy
+            branch_policy = None
+            if 'deployment_branch_policy' in env and env['deployment_branch_policy']:
+                branch_policy = {
+                    'protected_branches': env['deployment_branch_policy'].get('protected_branches', False),
+                    'custom_branch_policies': env['deployment_branch_policy'].get('custom_branch_policies', False)
+                }
+                log_and_print(f"Found branch policy for environment {env['name']}", 'info')
+            
+            # Store environment data
             environments[env['name']] = {
-                'wait_timer': env.get('wait_timer', 0),
-                'prevent_self_review': env.get('prevent_self_review', False),
-                'reviewers': env.get('reviewers', []),
-                'deployment_branch_policy': env.get('deployment_branch_policy', None)
+                'wait_timer': wait_timer,
+                'prevent_self_review': prevent_self_review,
+                'reviewers': reviewers,
+                'deployment_branch_policy': branch_policy,
+                'can_admins_bypass': env.get('can_admins_bypass', True)
             }
+            
+            log_and_print(f"Retrieved environment: {env['name']} with wait_timer: {wait_timer}, reviewers: {len(reviewers)}", 'info')
         
         if not environments:
             log_and_print(f"No environments configured in repository {repo}", 'warning')
@@ -155,8 +201,53 @@ def create_environment(repo, env_name, env_config, token):
             "Accept": "application/vnd.github.v3+json",
             "Authorization": f"token {token}"
         }
-        response = requests.put(url, headers=headers, json=env_config, verify=TARGET_VERIFY_SSL)
+        
+        # Log what we're sending to the API
+        log_and_print(f"Creating environment {env_name} with config: wait_timer={env_config.get('wait_timer', 0)}, reviewers={len(env_config.get('reviewers', []))}", 'info')
+        
+        # Create a proper payload for the API
+        payload = {
+            'can_admins_bypass': env_config.get('can_admins_bypass', True)
+        }
+        
+        # Wait timer
+        if 'wait_timer' in env_config and env_config['wait_timer'] > 0:
+            payload['wait_timer'] = env_config['wait_timer']
+            log_and_print(f"Setting wait timer to {env_config['wait_timer']} minutes for {env_name}", 'info')
+            
+        # Reviewers and prevent_self_review
+        has_reviewers = 'reviewers' in env_config and env_config['reviewers']
+        if has_reviewers:
+            payload['reviewers'] = env_config['reviewers']
+            log_and_print(f"Setting {len(env_config['reviewers'])} reviewers for {env_name}", 'info')
+            
+            # Only set prevent_self_review if we have reviewers
+            if 'prevent_self_review' in env_config and env_config['prevent_self_review']:
+                payload['prevent_self_review'] = env_config['prevent_self_review']
+                log_and_print(f"Enabling prevent_self_review for {env_name}", 'info')
+        else:
+            # If no reviewers, don't set prevent_self_review regardless
+            log_and_print(f"Skipping prevent_self_review for {env_name} because no reviewers are present", 'warning')
+            
+        # Deployment branch policy
+        if 'deployment_branch_policy' in env_config and env_config['deployment_branch_policy']:
+            payload['deployment_branch_policy'] = env_config['deployment_branch_policy']
+            log_and_print(f"Setting branch deployment policy for {env_name}", 'info')
+        
+        response = requests.put(url, headers=headers, json=payload, verify=TARGET_VERIFY_SSL)
+        
+        # Log the request and response for debugging
+        log_and_print(f"API Request URL: {url}", 'info')
+        log_and_print(f"API Request Payload: {json.dumps(payload)}", 'info')
+        
+        # Log response status and any error message
+        if response.status_code >= 400:
+            log_and_print(f"Error response from API: {response.status_code} - {response.text}", 'error')
+        else:
+            log_and_print(f"API Response: {response.status_code} - {response.text[:100]}...", 'info')
+        
         response.raise_for_status()
+        log_and_print(f"Successfully created/updated environment {env_name}", 'success')
         return True
     except Exception as e:
         log_and_print(f"Error creating environment {env_name}: {str(e)}", 'error')
