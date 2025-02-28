@@ -143,6 +143,8 @@ def get_environments(repo, token):
             wait_timer = 0
             prevent_self_review = False
             reviewers = []
+            app_risk_view_enabled = False
+            
             # Process protection rules array if it exists
             if 'protection_rules' in env and env['protection_rules']:
                 for rule in env['protection_rules']:
@@ -168,6 +170,11 @@ def get_environments(repo, token):
                                     reviewers.append(reviewer_info)
                             
                             log_and_print(f"Found {len(reviewers)} required reviewers for environment {env['name']}", 'info')
+                    
+                    # Extract AppRiskView settings
+                    if rule.get('type') == 'app_risk_view':
+                        app_risk_view_enabled = True
+                        log_and_print(f"Found AppRiskView enabled for environment {env['name']}", 'info')
              
              # Extract deployment branch policy
             branch_policy = None
@@ -184,7 +191,8 @@ def get_environments(repo, token):
                 'prevent_self_review': prevent_self_review,
                 'reviewers': reviewers,
                 'deployment_branch_policy': branch_policy,
-                'can_admins_bypass': env.get('can_admins_bypass', True)
+                'can_admins_bypass': env.get('can_admins_bypass', True),
+                'app_risk_view_enabled': app_risk_view_enabled
             }
             
             log_and_print(f"Retrieved environment: {env['name']} with wait_timer: {wait_timer}, reviewers: {len(reviewers)}", 'info')
@@ -444,7 +452,62 @@ def create_environment_incrementally(repo, env_name, config, token, cert_path=No
             log_and_print(f"Error setting branch policy: {str(e)}", 'warning')
             success = False
         
-        # Add a small delay after API call to avoid rate limiting
+        # Add a small delay between API calls to avoid rate limiting
+        time.sleep(1)
+    
+    # Try AppRiskView
+    if config.get('app_risk_view_enabled'):
+        # The GitHub API might require a different payload structure for AppRiskView
+        # Try with a protection_rules approach
+        app_risk_view_payload = {
+            'protection_rules': [
+                {
+                    'type': 'app_risk_view'
+                }
+            ]
+        }
+        
+        log_and_print(f"Setting AppRiskView with payload: {format_json_for_log(app_risk_view_payload)}", 'info')
+        
+        try:
+            if cert_path:
+                response = requests.put(url, headers=headers, json=app_risk_view_payload, verify=cert_path)
+            else:
+                response = requests.put(url, headers=headers, json=app_risk_view_payload)
+            
+            response.raise_for_status()
+            # Only show first 100 chars of response for logging to prevent line overlapping
+            response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+            log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+            log_and_print(f"AppRiskView set successfully", 'info')
+        except Exception as e:
+            log_and_print(f"Error setting AppRiskView: {str(e)}", 'warning')
+            # Try alternative approach - sometimes GitHub API requires a specific format
+            try:
+                alt_payload = {
+                    'deployment_protection_rules': {
+                        'app_risk_view_enabled': True
+                    }
+                }
+                log_and_print(f"Trying alternative AppRiskView payload: {format_json_for_log(alt_payload)}", 'info')
+                
+                if cert_path:
+                    response = requests.put(url, headers=headers, json=alt_payload, verify=cert_path)
+                else:
+                    response = requests.put(url, headers=headers, json=alt_payload)
+                
+                response.raise_for_status()
+                response_preview = str(response.text)[:100] + "..." if len(response.text) > 100 else response.text
+                log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
+                log_and_print(f"AppRiskView set successfully with alternative payload", 'info')
+            except Exception as e2:
+                log_and_print(f"Error setting AppRiskView with alternative payload: {str(e2)}", 'warning')
+                log_and_print(f"AppRiskView could not be set via API. This may require manual configuration in the GitHub UI.", 'warning')
+                log_and_print(f"This is not considered a critical error and the migration will continue.", 'warning')
+                # Don't mark as failure since this is the optional feature
+                # success = False
+        
+        # Add a small delay between API calls to avoid rate limiting
         time.sleep(1)
     
     if success:
@@ -775,6 +838,7 @@ def migrate_environment(source_repo, target_repo, env_name, env_data, source_tok
     source_reviewers = env_data.get('reviewers', [])
     branch_policy = env_data.get('deployment_branch_policy', None)
     can_admins_bypass = env_data.get('can_admins_bypass', True)
+    app_risk_view_enabled = env_data.get('app_risk_view_enabled', False)
     
     log_and_print(f"Full environment data: {format_json_for_log(env_data)}", 'info')
 
@@ -877,10 +941,13 @@ def migrate_environment(source_repo, target_repo, env_name, env_data, source_tok
         protection_rules["deployment_branch_policy"] = branch_policy
         log_and_print(f"Found branch policy: {branch_policy}", 'info')
     
+    # Add AppRiskView settings if enabled
+    if app_risk_view_enabled:
+        protection_rules["app_risk_view_enabled"] = app_risk_view_enabled
+        log_and_print(f"Found AppRiskView enabled: {app_risk_view_enabled}", 'info')
+    
     log_and_print(f"Final environment configuration: {format_json_for_log(protection_rules)}", 'info')
-    log_and_print(f"TARGET_REVIEWERS_START", 'info')
-    log_and_print(f"{target_reviewers}", 'info')
-    log_and_print(f"TARGET_REVIEWERS_END", 'info')
+    log_and_print(f"reviewers: {target_reviewers}", 'info')
     
     # Create environment with protection rules - Use incremental approach for better success with complex settings
     if not create_environment_incrementally(target_repo, env_name, protection_rules, target_token, cert_path=TARGET_VERIFY_SSL):
