@@ -134,6 +134,7 @@ def get_environments(repo, token):
         
         # Log raw response for debugging
         log_and_print(f"Environments response received for {repo}", 'info')
+        log_and_print(f"Raw API response: {response.text[:500]}...", 'info')
         
         # Convert response to dictionary with environment name as key
         environments = {}
@@ -160,42 +161,11 @@ def get_environments(repo, token):
                             log_and_print(f"Found reviewers array in rule: {rule['reviewers']}", 'info')
                             for reviewer_obj in rule['reviewers']:
                                 log_and_print(f"Processing reviewer object: {reviewer_obj}", 'info')
-                                # The reviewer object structure in the GitHub API:
-                                # { 'type': 'User'|'Team', 'reviewer': {...} }
-                                reviewer_type = reviewer_obj.get('type')
                                 
-                                # Direct access to reviewer might work in some cases
-                                if 'reviewer' in reviewer_obj:
-                                    reviewer_data = reviewer_obj.get('reviewer', {})
-                                    log_and_print(f"Found reviewer data from 'reviewer' field: {reviewer_data}", 'info')
-                                else:
-                                    # GitHub may directly include reviewer data at the top level
-                                    reviewer_data = reviewer_obj
-                                    log_and_print(f"Using reviewer object directly: {reviewer_data}", 'info')
-                                
-                                if reviewer_type:
-                                    reviewer_info = {
-                                        'type': reviewer_type
-                                    }
-                                    
-                                    # Different fields might be present depending on if it's a User or Team
-                                    # For API compatibility, try to use ID first, then fall back to name/login
-                                    if 'id' in reviewer_data:
-                                        reviewer_info['id'] = reviewer_data['id']
-                                        log_and_print(f"Using ID for reviewer: {reviewer_data['id']}", 'info')
-                                    elif 'login' in reviewer_data:
-                                        reviewer_info['name'] = reviewer_data['login']
-                                        log_and_print(f"Using login for reviewer: {reviewer_data['login']}", 'info')
-                                    elif 'name' in reviewer_data:
-                                        reviewer_info['name'] = reviewer_data['name']
-                                        log_and_print(f"Using name for reviewer: {reviewer_data['name']}", 'info')
-                                    else:
-                                        log_and_print(f"No valid identifier (id, login, name) found for reviewer: {reviewer_data}", 'warning')
-                                        continue
-                                    
+                                # Use our new function to extract detailed reviewer information
+                                reviewer_info = extract_reviewer_details(reviewer_obj)
+                                if reviewer_info:
                                     reviewers.append(reviewer_info)
-                                else:
-                                    log_and_print(f"No reviewer type found in object: {reviewer_obj}", 'warning')
                             
                             log_and_print(f"Found {len(reviewers)} required reviewers for environment {env['name']}", 'info')
              
@@ -440,8 +410,13 @@ def create_environment_incrementally(repo, env_name, config, token, cert_path=No
             log_and_print(f"API Response: {response.status_code} - {response_preview}", 'info')
             log_and_print(f"Reviewers set successfully", 'info')
         except Exception as e:
-            log_and_print(f"Error setting reviewers: {str(e)}", 'warning')
-            success = False
+            log_and_print(f"Error setting reviewers in bulk: {str(e)}", 'warning')
+            log_and_print(f"Trying to set reviewers individually as fallback", 'info')
+            
+            # Try setting reviewers individually as a fallback
+            if not set_reviewers_individually(repo, env_name, config['reviewers'], token, cert_path):
+                log_and_print(f"Failed to set reviewers individually", 'error')
+                success = False
             
         # Add a small delay between API calls to avoid rate limiting
         time.sleep(1)
@@ -476,6 +451,47 @@ def create_environment_incrementally(repo, env_name, config, token, cert_path=No
         log_and_print(f"Successfully created/updated environment {env_name} with all settings", 'success')
     else:
         log_and_print(f"Environment {env_name} created but some settings could not be applied", 'warning')
+    
+    return success
+
+def set_reviewers_individually(repo, env_name, reviewers, token, cert_path=None):
+    """Set reviewers individually for an environment as a fallback method"""
+    log_and_print(f"Setting reviewers individually for environment {env_name}", 'info')
+    
+    if not reviewers or len(reviewers) == 0:
+        log_and_print(f"No reviewers to set", 'warning')
+        return True
+    
+    url = f"{TARGET_GITHUB_URL}/repos/{repo}/environments/{env_name}"
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json'
+    }
+    
+    success = True
+    
+    # Try each reviewer individually
+    for reviewer in reviewers:
+        reviewer_payload = {
+            'reviewers': [reviewer]
+        }
+        
+        log_and_print(f"Setting individual reviewer with payload: {format_json_for_log(reviewer_payload)}", 'info')
+        
+        try:
+            if cert_path:
+                response = requests.put(url, headers=headers, json=reviewer_payload, verify=cert_path)
+            else:
+                response = requests.put(url, headers=headers, json=reviewer_payload)
+            
+            response.raise_for_status()
+            log_and_print(f"Reviewer set successfully: {reviewer}", 'info')
+        except Exception as e:
+            log_and_print(f"Error setting reviewer {reviewer}: {str(e)}", 'warning')
+            success = False
+        
+        # Add a small delay between API calls to avoid rate limiting
+        time.sleep(1)
     
     return success
 
@@ -708,6 +724,47 @@ def get_team_name_by_id(org, team_id, token, cert_path=None):
         log_and_print(f"Error getting team name for ID {team_id}: {str(e)}", 'error')
         return None
 
+def extract_reviewer_details(reviewer_obj):
+    """Extract detailed reviewer information from GitHub API response"""
+    reviewer_info = {}
+    
+    # Extract reviewer type
+    reviewer_type = reviewer_obj.get('type')
+    if not reviewer_type:
+        log_and_print(f"No reviewer type found in object: {reviewer_obj}", 'warning')
+        return None
+    
+    reviewer_info['type'] = reviewer_type
+    
+    # Extract reviewer data
+    if 'reviewer' in reviewer_obj:
+        reviewer_data = reviewer_obj.get('reviewer', {})
+        log_and_print(f"Found reviewer data from 'reviewer' field: {reviewer_data}", 'info')
+    else:
+        # GitHub may directly include reviewer data at the top level
+        reviewer_data = reviewer_obj
+        log_and_print(f"Using reviewer object directly: {reviewer_data}", 'info')
+    
+    # Extract ID if available
+    if 'id' in reviewer_data:
+        reviewer_info['id'] = reviewer_data['id']
+        log_and_print(f"Using ID for reviewer: {reviewer_data['id']}", 'info')
+    
+    # Extract name/login if available
+    if 'login' in reviewer_data:
+        reviewer_info['name'] = reviewer_data['login']
+        log_and_print(f"Using login for reviewer: {reviewer_data['login']}", 'info')
+    elif 'name' in reviewer_data:
+        reviewer_info['name'] = reviewer_data['name']
+        log_and_print(f"Using name for reviewer: {reviewer_data['name']}", 'info')
+    
+    # Only return reviewer info if we have at least one identifier
+    if 'id' in reviewer_info or 'name' in reviewer_info:
+        return reviewer_info
+    else:
+        log_and_print(f"No valid identifier (id, login, name) found for reviewer: {reviewer_data}", 'warning')
+        return None
+
 def migrate_environment(source_repo, target_repo, env_name, env_data, source_token, target_token):
     log_and_print(f"Migrating environment: {env_name}", 'info')
     
@@ -720,7 +777,7 @@ def migrate_environment(source_repo, target_repo, env_name, env_data, source_tok
     can_admins_bypass = env_data.get('can_admins_bypass', True)
     
     log_and_print(f"Full environment data: {format_json_for_log(env_data)}", 'info')
-    
+
     # Process reviewers - always lookup IDs in target environment based on names/logins
     target_reviewers = []
     source_org = source_repo.split('/')[0]
@@ -728,8 +785,11 @@ def migrate_environment(source_repo, target_repo, env_name, env_data, source_tok
     
     for reviewer in source_reviewers:
         reviewer_type = reviewer.get('type')
+        log_and_print(f"------------Reviewing reviewer: {reviewer}", 'info')
+        log_and_print(f"------------Reviewing reviewer type: {reviewer_type}", 'info')
         
         if reviewer_type == 'User':
+            log_and_print(f"USER_REVIEWER: {reviewer}", 'info')
             # For users, prioritize login name and look up ID
             if 'name' in reviewer:
                 login = reviewer['name']
@@ -804,10 +864,13 @@ def migrate_environment(source_repo, target_repo, env_name, env_data, source_tok
     # Create environment config object with the protection rules
     protection_rules = {
         "wait_timer": wait_timer,
-        "reviewers": target_reviewers,
-        "prevent_self_review": prevent_self_review,
         "can_admins_bypass": can_admins_bypass
     }
+    
+    # Only add reviewers if we have any
+    if target_reviewers and len(target_reviewers) > 0:
+        protection_rules["reviewers"] = target_reviewers
+        protection_rules["prevent_self_review"] = prevent_self_review
     
     # Add branch policy if it exists
     if branch_policy:
@@ -815,6 +878,9 @@ def migrate_environment(source_repo, target_repo, env_name, env_data, source_tok
         log_and_print(f"Found branch policy: {branch_policy}", 'info')
     
     log_and_print(f"Final environment configuration: {format_json_for_log(protection_rules)}", 'info')
+    log_and_print(f"TARGET_REVIEWERS_START", 'info')
+    log_and_print(f"{target_reviewers}", 'info')
+    log_and_print(f"TARGET_REVIEWERS_END", 'info')
     
     # Create environment with protection rules - Use incremental approach for better success with complex settings
     if not create_environment_incrementally(target_repo, env_name, protection_rules, target_token, cert_path=TARGET_VERIFY_SSL):
