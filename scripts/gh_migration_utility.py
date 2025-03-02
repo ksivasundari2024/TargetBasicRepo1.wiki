@@ -35,7 +35,7 @@ def load_repositories_from_file(repo_file_path):
         log_and_print(f"...Error reading the file {repo_file_path}: {e}","error")
     return repos
 
-def create_or_update_repo(gh_target,org_repo_name):
+def create_or_update_repo(gh_target, org_repo_name, visibility="private"):
     try:
         log_and_print(f"...Creating Target Repository '{org_repo_name}' ...")
         # repo = gh_target.get_organization(org_name).get_repo(repo_name)
@@ -45,24 +45,38 @@ def create_or_update_repo(gh_target,org_repo_name):
     except Exception:
         try:
             org_name, repo_name = extract_org_and_repo(org_repo_name)
-            log_and_print(f"...Creating repository '{repo_name}' under organization '{org_name}'...")
-            repo = gh_target.get_organization(org_name).create_repo(repo_name, private=False, visibility="private") 
+            log_and_print(f"...Creating repository '{repo_name}' under organization '{org_name}' with visibility '{visibility}'...")
+            # Set private flag based on visibility
+            is_private = (visibility == "private")
+            repo = gh_target.get_organization(org_name).create_repo(repo_name, private=is_private, visibility=visibility) 
             # repo = gh_target.create_repo(f"{org_name}/{repo_name}", private=False, visibility="internal") 
-            log_and_print(f"***Repository '{repo.name}' created successfully.","success")
+            log_and_print(f"***Repository '{repo.name}' created successfully with visibility '{visibility}'.","success")
             return repo
         except Exception as e:
             log_and_print(f"...Error while creating repository '{repo_name}' failed at org:'{org_name}': {e}","error")
             return None
 
-def push_branches_and_tags(local_repo_path, push_url):
+def push_branches_and_tags(local_repo_path, push_url, token):
     try:
-        subprocess.run(['git', 'remote', 'rm', 'origin'], cwd=local_repo_path, check=True)
-        subprocess.run(['git', 'remote', 'add', 'origin', push_url], cwd=local_repo_path, check=True)
+        # Remove any existing origin remote
+        subprocess.run(['git', 'remote', 'rm', 'origin'], cwd=local_repo_path, check=True, stderr=subprocess.PIPE)
         
-        # Configure credential helper to store credentials
-        subprocess.run(['git', 'config', '--global', 'credential.helper', 'manager'], check=True)
+        # Extract the URL components to insert the token
+        url_parts = push_url.split('://')
+        if len(url_parts) == 2:
+            protocol = url_parts[0]
+            rest_of_url = url_parts[1]
+            # Create authenticated URL with token
+            authenticated_url = f"{protocol}://{token}@{rest_of_url}"
+            log_and_print(f"...Adding remote with authentication token...")
+        else:
+            authenticated_url = push_url
+            log_and_print(f"...URL format not recognized, using as is...")
+            
+        # Add the new origin with authentication
+        subprocess.run(['git', 'remote', 'add', 'origin', authenticated_url], cwd=local_repo_path, check=True, stderr=subprocess.PIPE)
         
-        log_and_print(f"...Pushing branches and tags to '{push_url}'...")
+        log_and_print(f"...Pushing branches and tags to repository...")
         subprocess.run(['git', 'push', '--all'], cwd=local_repo_path, check=True)
         subprocess.run(['git', 'push', '--tags'], cwd=local_repo_path, check=True)
         log_and_print(f"...Successfully pushed - code migration completed...","success")
@@ -441,13 +455,28 @@ def main():
         time.sleep(3)
 
         try:
-            ### Clone using the source organization
+            ### Clone using the source organization with authentication for private repositories
             log_and_print(f"...Cloning the source repository [{source_org_repo_name}] as a mirror to target repo '{target_org_repo_name}'...")
-            cloneresut = subprocess.run(['git', 'clone', '--mirror', f'{GH_SOURCE_BASE_URL}/{source_org_repo_name}.git', local_repo_path], check=True)
-            target_repo = create_or_update_repo(gh_target,target_org_repo_name)
+            # Construct authenticated URL for cloning
+            base_url = GH_SOURCE_BASE_URL.replace('https://', '')
+            clone_url = f"https://{source_token}@{base_url}/{source_org_repo_name}.git"
+            log_and_print(f"...Using authenticated URL for private repository...")
+            cloneresut = subprocess.run(['git', 'clone', '--mirror', clone_url, local_repo_path], check=True, stderr=subprocess.PIPE)
+            
+            # Get source repository visibility
+            source_repo = gh_source.get_repo(source_org_repo_name)
+            source_visibility = source_repo.visibility if hasattr(source_repo, 'visibility') else "private"
+            log_and_print(f"...Source repository visibility: {source_visibility}")
+            
+            # Map source visibility to target visibility using the mapping dictionary
+            target_visibility = VISIBILITY_MAPPING.get(source_visibility, "private")  # Default to private if mapping not found
+            log_and_print(f"...Target repository visibility will be set to: {target_visibility}")
+            
+            # Create or update target repository with the mapped visibility
+            target_repo = create_or_update_repo(gh_target, target_org_repo_name, visibility=target_visibility)
             mig_status = None
             if target_repo:
-                mig_status = push_branches_and_tags(local_repo_path, target_repo.clone_url)
+                mig_status = push_branches_and_tags(local_repo_path, target_repo.clone_url, destination_token)
                 if mig_status == 'success':
                     log_and_print("...Repository code , branches and tags pushed successfully to the target ...")
                 else:
@@ -515,6 +544,13 @@ if __name__ == "__main__":
     ### Target GH Base GitHub URL
     GH_TARGET_BASE_URL = "https://github.com"
     GH_TARGET_BASE_API_URL = "https://api.github.com"
+    
+    # Visibility mapping from source to target
+    VISIBILITY_MAPPING = {
+        'private': 'private',
+        'internal': 'internal',
+        'public': 'internal'  # Map public repos to internal in target
+    }
 
     ### Specific hardcoded values to be cleaned up 
     TARGET_DEFAULT_BRANCH_NAME = "main"
