@@ -199,23 +199,143 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
 
 ### Repository Migration
 
+The Repository Migration Utility (`gh_migration_utility.py`) allows you to migrate repositories between GitHub organizations with configurable settings for visibility, team permissions, and topic preservation.
+
+#### Basic Usage
+
+```bash
+python gh_migration_utility.py -r "path/to/repo_list.txt" -st "SOURCE_TOKEN" -dt "TARGET_TOKEN" -o "output_directory"
+```
+
+#### Parameters
+
+- `-r, --repos-file`: Path to file containing repository mapping (format: `source-org/repo-name::target-org/repo-name`)
+- `-st, --source-token-env`: Environment variable name containing source GitHub token (default: SOURCE_TOKEN)
+- `-dt, --target-token-env`: Environment variable name containing target GitHub token (default: TARGET_TOKEN)
+- `-o, --output-dir`: Output directory for cloned repositories and logs
+- `-sc, --source-cert-path`: (Optional) Path to SSL certificate for source GitHub Enterprise
+- `-tc, --target-cert-path`: (Optional) Path to SSL certificate for target GitHub Enterprise
+- `-p, --properties-file`: (Optional) Path to properties ruleset file for custom repository settings
+
+#### Features
+
+1. **Visibility Mapping**
+   - Configurable mapping between source and target repository visibility
+   - Default mapping: private→private, internal→internal, public→internal
+   - Can be customized by modifying the `VISIBILITY_MAPPING` dictionary
+
+2. **Authentication**
+   - Supports token-based authentication for private repository access
+   - Automatically adds authentication tokens to clone URLs
+   - Resolves "Repository not found" errors during migration
+
+3. **Team Management**
+   - Optional team addition to repositories
+   - Can be disabled by setting `GH_COMMON_TEAM_NAME` to empty string
+
+4. **Topic Handling**
+   - Preserves existing repository topics
+   - Optional addition of common topics
+   - Can be disabled by setting `GH_COMMOM_TOPIC_NAMES` to empty string
+
+5. **SSL Verification**
+   - Flexible SSL verification options
+   - Can use certificate paths or disable verification entirely
+   - Helpful for internal GitHub Enterprise instances
+
+#### Repository List Format
+
+The repository list file should contain one repository mapping per line in the format:
+```
+source-org/repo-name::target-org/repo-name
+```
+
+Example:
+```
+source-org-test/java_repo_1::destination-org-test/java_repo_1
+source-org-test/test_python_1::destination-org-test/test_python_1
+```
+
+#### Example Workflow
+
 1. Create an input file (e.g., `repo_test.txt`) with repository mappings:
    ```
-   # Format: source-org/repo::target-org/repo::topics
-   source-org/repo1::target-org/repo1::topic1,topic2
-   source-org/repo2::target-org/repo2::topic3,topic4
+   # Format: source-org/repo::target-org/repo
+   source-org/repo1::target-org/repo1
+   source-org/repo2::target-org/repo2
    ```
 
-2. Run the repository migration script:
+2. Set up environment variables for GitHub tokens or prepare to pass them as parameters:
    ```bash
+   export SOURCE_TOKEN=your_source_github_token
+   export TARGET_TOKEN=your_target_github_token
+   ```
+
+3. Run the repository migration script:
+   ```bash
+   # Using environment variables
    python scripts/gh_migration_utility.py \
      -r in/repo_test.txt \
-     -st SOURCE_TOKEN_ENV \
-     -dt TARGET_TOKEN_ENV \
+     -o output \
+   
+   # Or specifying token environment variable names
+   python scripts/gh_migration_utility.py \
+     -r in/repo_test.txt \
+     -st SOURCE_TOKEN \
+     -dt TARGET_TOKEN \
+     -o output \
+   
+   # With optional SSL certificates
+   python scripts/gh_migration_utility.py \
+     -r in/repo_test.txt \
+     -st SOURCE_TOKEN \
+     -dt TARGET_TOKEN \
      -sc path/to/source_cert.crt \
      -tc path/to/target_cert.crt \
      -o output
+   
+   # With properties ruleset file
+   python scripts/gh_migration_utility.py \
+     -r in/repo_test.txt \
+     -st SOURCE_TOKEN \
+     -dt TARGET_TOKEN \
+     -p path/to/properties_ruleset.txt \
+     -o output
    ```
+
+#### SSL Verification Options
+
+The repository migration utility now supports flexible SSL verification options:
+
+1. **With Certificate Paths**
+   - Provide paths to SSL certificates using `-sc` and `-tc` parameters
+   - This is the most secure option for GitHub Enterprise instances
+
+2. **Without Certificate Paths**
+   - If certificate paths are not provided, SSL verification will be disabled
+   - This is useful for testing or when certificates are not available
+   - You will see SSL verification warnings in the logs, but the script will function normally
+
+#### Configuration Options
+
+The script includes several configurable options that can be modified in the code:
+
+1. **Visibility Mapping**
+   - `VISIBILITY_MAPPING` dictionary controls how repository visibility is translated
+   - Default: private→private, internal→internal, public→internal
+   - Modify this to enforce your organization's visibility policies
+
+2. **Team Management**
+   - `GH_COMMON_TEAM_NAME`: Set to a team name to add that team to all migrated repositories
+   - Set to empty string to disable team management
+
+3. **Topic Management**
+   - `GH_COMMOM_TOPIC_NAMES`: Set to topic names to add those topics to all migrated repositories
+   - Set to empty string to disable common topic addition
+
+4. **Default Branch**
+   - `TARGET_DEFAULT_BRANCH_NAME`: Set to a branch name to use as default in target repositories
+   - If empty, the script will use the source repository's default branch
 
 ### Team Migration
 

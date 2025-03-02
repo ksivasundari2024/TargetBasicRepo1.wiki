@@ -399,19 +399,14 @@ def main():
     if not destination_token:
         raise ValueError(f"Environment variable '{args.target_token_env}' not set or empty")
 
-    ### Retrieve certificate paths
-    SOURCE_CERT_PATH = args.source_cert_path
-    TARGET_CERT_PATH = args.target_cert_path
-
-    ### Initialize PyGitHub clients
-    if not SOURCE_CERT_PATH:
-        raise ValueError("Source certificate path not provided")
-    if not TARGET_CERT_PATH:
-        raise ValueError("Target certificate path not provided")
+    # Set SSL verification based on certificate paths
+    global SOURCE_VERIFY_SSL, TARGET_VERIFY_SSL
+    SOURCE_VERIFY_SSL = args.source_cert_path if args.source_cert_path else False
+    TARGET_VERIFY_SSL = args.target_cert_path if args.target_cert_path else False
 
     try:
-        gh_source = Github(base_url=f"{GH_SOURCE_BASE_API_URL}", auth=Auth.Token(str(source_token)), verify=SOURCE_CERT_PATH)
-        gh_target = Github(base_url=f"{GH_TARGET_BASE_API_URL}", auth=Auth.Token(str(destination_token)), verify=TARGET_CERT_PATH)
+        gh_source = Github(base_url=f"{GH_SOURCE_BASE_API_URL}", auth=Auth.Token(str(source_token)), verify=SOURCE_VERIFY_SSL)
+        gh_target = Github(base_url=f"{GH_TARGET_BASE_API_URL}", auth=Auth.Token(str(destination_token)), verify=TARGET_VERIFY_SSL)
     except Exception as e:
         log_and_print(f"Error initializing GitHub clients: {str(e)}", "error")
         raise
@@ -516,8 +511,10 @@ def main():
         # Get source repo topic names 
         s_topics = get_repo_topics(gh_source,source_org_repo_name)
         ### Adding topic to target repository 
-        # final_topic_names = f"{GH_COMMOM_TOPIC_NAMES},{additional_topic_name},{s_topics}"
-        final_topic_names = f"{s_topics}"
+        if GH_COMMOM_TOPIC_NAMES and GH_COMMOM_TOPIC_NAMES.strip(): 
+            final_topic_names = f"{GH_COMMOM_TOPIC_NAMES},{s_topics}"
+        else:
+            final_topic_names = f"{s_topics}"
         topic_status = add_topics_to_repo(gh_target,target_org_repo_name, final_topic_names)
 
         ###-----------------------------------------------
@@ -553,9 +550,9 @@ if __name__ == "__main__":
     }
 
     ### Specific hardcoded values to be cleaned up 
-    TARGET_DEFAULT_BRANCH_NAME = "main"
-    # GH_COMMOM_TOPIC_NAMES = "gh-devops-testing"
-    GH_COMMON_TEAM_NAME = "test-team"
+    TARGET_DEFAULT_BRANCH_NAME = ""
+    GH_COMMOM_TOPIC_NAMES = ""
+    GH_COMMON_TEAM_NAME = ""
     GH_TEAM_PERMISSION = "admin"
 
     ### repository input file delimiter 
