@@ -1,2 +1,0 @@
-source-org-test/java_repo_1::test-customer-property-1=true,test-customer-property-2=checking::delete_branch_on_merge=true,default_branch=main,
-java_docker_test111::test-customer-property-1=false,test-customer-property-2=nothing::delete_branch_on_merge=false,default_branch=main
