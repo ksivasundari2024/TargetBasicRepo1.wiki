@@ -13,7 +13,7 @@ This utility migrates all releases from source GitHub repositories to target Git
 
 ## Prerequisites
 
-- Python 3.6+
+- Python 3.8+
 - PyGithub library (`pip install PyGithub`)
 - Requests library (`pip install requests`)
 - GitHub Personal Access Tokens with appropriate permissions:
