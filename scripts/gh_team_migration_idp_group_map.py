@@ -590,8 +590,34 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                     if map_idp_groups:
                         team_details['idp_mapping_status'] = 'success'
                     
-                    # Migrate team members if flag is set
-                    if migrate_users:
+                    # If map_idp_groups is true, remove all existing members from target team
+                    # because membership will be managed by IDP group mapping
+                    if map_idp_groups:
+                        try:
+                            log_and_print(f"IDP groups mapping enabled: Removing all existing members from target team '{team_name}'")
+                            
+                            # Get all members from the target team
+                            target_members = list(target_team.get_members())
+                            if target_members:
+                                member_usernames = [member.login for member in target_members]
+                                token = os.getenv("GH_TARGET_TOKEN")
+                                
+                                # Remove all members from the target team
+                                success_count, failed_count, details = remove_users_from_team(
+                                    target_org, team_name, token, member_usernames)
+                                
+                                log_and_print(f"Removed {success_count} members from team '{team_name}', {failed_count} failed")
+                                if failed_count > 0:
+                                    log_and_print(f"Failed to remove some members from team '{team_name}'.", "warning")
+                            else:
+                                log_and_print(f"No existing members found in target team '{team_name}'")
+                        except Exception as e:
+                            log_and_print(f"Error removing existing members from team '{team_name}': {str(e)}", "error")
+                    
+                    # Migrate team members if flag is set and IDP groups are not mapped
+                    # (since IDP will handle membership if mapping is enabled)
+                    if migrate_users and not map_idp_groups:
+                        # Proceed with member migration
                         member_results = migrate_team_members(source_team, target_team, gh_target, target_org)
                         migration_status[team_name] = "success" if member_results['success'] else "partial_success"
                         
@@ -700,10 +726,177 @@ def parse_args():
     parser.add_argument('-t', '--teams', help='Comma-separated list of teams to migrate (optional)')
     parser.add_argument('-o', '--output_folder', default='./output', help='Output folder for logs and summaries')
     parser.add_argument('--migrate-users', action='store_true', help='Migrate team members (default: False)')
-    parser.add_argument('--map-idp-groups', action='store_true', help='Map teams to IDP groups (default: False)')
+    parser.add_argument('--map-idp-groups', action='store_true', help='Map teams to IDP groups (default: False, when enabled will automatically remove existing members since IDP will manage membership)')
     parser.add_argument('--migrate-parent-child', action='store_true', help='Migrate parent-child relationships between teams (default: False)')
     
     return parser.parse_args()
+
+def create_team_direct(org_name, token, team_name, description="", privacy="closed"):
+    """Create a new team in the specified organization using direct API call
+    
+    Args:
+        org_name: Name of the organization
+        token: GitHub token
+        team_name: Name of the team to create
+        description: Team description
+        privacy: Team privacy setting ('secret', 'closed', or 'visible')
+    
+    Returns:
+        dict: Team data if successful, None otherwise
+    """
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    create_url = f'https://api.github.com/orgs/{org_name}/teams'
+    data = {
+        'name': team_name,
+        'description': description,
+        'privacy': privacy,
+        'notification_setting': 'notifications_enabled'
+    }
+    
+    try:
+        log_and_print(f"Creating team '{team_name}' in organization '{org_name}'")
+        response = requests.post(create_url, headers=headers, json=data, verify=False)
+        
+        if response.status_code == 201:
+            team_data = response.json()
+            log_and_print(f"Successfully created team '{team_name}' with ID {team_data.get('id')}", "success")
+            return team_data
+        else:
+            log_and_print(f"Failed to create team: {response.status_code} - {response.text}", "error")
+            return None
+    except Exception as e:
+        log_and_print(f"Error creating team: {str(e)}", "error")
+        return None
+
+def remove_users_from_team(org_name, team_slug, token, users):
+    """Remove users from a team
+    
+    Args:
+        org_name: Name of the organization
+        team_slug: Slug of the team
+        token: GitHub token
+        users: List of usernames to remove
+    
+    Returns:
+        tuple: (success_count, failed_count, details)
+    """
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    success_count = 0
+    failed_count = 0
+    details = []
+    
+    for username in users:
+        username = username.strip()
+        if not username:
+            continue
+            
+        remove_url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/memberships/{username}'
+        
+        try:
+            log_and_print(f"Removing user '{username}' from team '{team_slug}'")
+            response = requests.delete(remove_url, headers=headers, verify=False)
+            
+            if response.status_code in [204, 404]:  # 204: Success, 404: User not in team
+                success_count += 1
+                details.append(f"{username}: Success - Removed from team")
+                log_and_print(f"Successfully removed user '{username}' from team '{team_slug}'", "success")
+            else:
+                failed_count += 1
+                details.append(f"{username}: Failed - {response.status_code} - {response.text}")
+                log_and_print(f"Failed to remove user '{username}': {response.status_code} - {response.text}", "error")
+        except Exception as e:
+            failed_count += 1
+            details.append(f"{username}: Failed - {str(e)}")
+            log_and_print(f"Error removing user '{username}': {str(e)}", "error")
+    
+    return success_count, failed_count, details
+
+def get_external_group_id(org_name, token, group_id):
+    """Get external group details using the group ID
+    
+    Args:
+        org_name: Name of the organization
+        token: GitHub token
+        group_id: External group ID
+    
+    Returns:
+        dict: Group details if successful, None otherwise
+    """
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    url = f'https://api.github.com/orgs/{org_name}/external-groups/{group_id}'
+    
+    try:
+        log_and_print(f"Fetching external group with ID '{group_id}' for organization '{org_name}'")
+        response = requests.get(url, headers=headers, verify=False)
+        
+        if response.status_code == 200:
+            group_data = response.json()
+            log_and_print(f"Successfully retrieved external group '{group_data.get('group_name')}'", "success")
+            return group_data
+        else:
+            log_and_print(f"Failed to get external group: {response.status_code} - {response.text}", "error")
+            return None
+    except Exception as e:
+        log_and_print(f"Error getting external group: {str(e)}", "error")
+        return None
+
+def map_external_group_to_team(org_name, team_slug, token, group_id):
+    """Map an external group to a GitHub team
+    
+    Args:
+        org_name: Name of the organization
+        team_slug: Slug of the team
+        token: GitHub token
+        group_id: External group ID
+    
+    Returns:
+        bool: True if successful, False otherwise
+    """
+    # First verify the group exists
+    group_data = get_external_group_id(org_name, token, group_id)
+    if not group_data:
+        log_and_print(f"Cannot map team to non-existent group ID '{group_id}'", "error")
+        return False
+    
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/external-groups'
+    data = {
+        'group_id': group_id
+    }
+    
+    try:
+        log_and_print(f"Mapping team '{team_slug}' to external group '{group_data.get('group_name')}' with ID '{group_id}'")
+        response = requests.put(url, headers=headers, json=data, verify=False)
+        
+        if response.status_code in [200, 201]:
+            log_and_print(f"Successfully mapped team '{team_slug}' to external group '{group_data.get('group_name')}'", "success")
+            return True
+        else:
+            log_and_print(f"Failed to map team to external group: {response.status_code} - {response.text}", "error")
+            return False
+    except Exception as e:
+        log_and_print(f"Error mapping team to external group: {str(e)}", "error")
+        return False
 
 def main():
     """Main function"""
