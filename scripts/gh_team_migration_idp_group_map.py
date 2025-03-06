@@ -11,6 +11,16 @@ import re
 import sys
 import requests
 
+# GitHub API base URLs
+GH_SOURCE_BASE_API_URL = "https://api.github.com"
+GH_TARGET_BASE_API_URL = "https://api.github.com"
+
+# Global token variables
+GH_SOURCE_TOKEN = None
+GH_TARGET_TOKEN = None
+
+# Constants for API interactions
+
 def log_and_print(message, log_level='info'):
     """Write to log file and print to console with appropriate formatting"""
     RED = '\033[31m'
@@ -90,27 +100,38 @@ def handle_rate_limit(gh_client):
         return True
     return False
 
+
+
 def get_team_members(team):
     """Get all members of a team with their roles"""
     members = []
-    try:
-        # Get members with role='member'
-        for member in team.get_members(role='member'):
-            if hasattr(member, 'login') and member.login:
-                members.append((member.login.strip(), "member"))
-            
-        # Get maintainers with role='maintainer'
-        for member in team.get_members(role='maintainer'):
-            if hasattr(member, 'login') and member.login:
-                members.append((member.login.strip(), "maintainer"))
-            
-        return members
-    except RateLimitExceededException:
-        handle_rate_limit(team._requester._Requester__connection.rate_limiting)
-        return get_team_members(team)  # Retry after rate limit reset
-    except Exception as e:
-        log_and_print(f"Error getting members for team {team.name}: {str(e)}", "error")
-        return []
+    rate_limited = True
+    max_attempts = 2  # Prevent deep recursion
+    attempt = 0
+    
+    while rate_limited and attempt < max_attempts:
+        attempt += 1
+        try:
+            # Get members with role='member'
+            for member in team.get_members(role='member'):
+                if hasattr(member, 'login') and member.login:
+                    members.append((member.login.strip(), "member"))
+                
+            # Get maintainers with role='maintainer'
+            for member in team.get_members(role='maintainer'):
+                if hasattr(member, 'login') and member.login:
+                    members.append((member.login.strip(), "maintainer"))
+                
+            rate_limited = False  # Success, exit the loop
+        except RateLimitExceededException:
+            log_and_print(f"Rate limit exceeded when getting members for team {team.name}, waiting for reset", "warning")
+            handle_rate_limit(team._requester._Requester__connection.rate_limiting)
+            # Will retry in the next loop iteration
+        except Exception as e:
+            log_and_print(f"Error getting members for team {team.name}: {str(e)}", "error")
+            return []  # Return empty on other exceptions
+    
+    return members
 
 def get_team_member_role(team, username):
     """Get the current role of a team member"""
@@ -154,171 +175,65 @@ def validate_user(gh_client, username):
 
 def is_org_owner(gh_client, org_name, username):
     """Check if a user is an owner of the organization"""
-    try:
-        org = gh_client.get_organization(org_name)
-        return any(member.login == username for member in org.get_members(role='admin'))
-    except RateLimitExceededException:
-        handle_rate_limit(gh_client)
-        return is_org_owner(gh_client, org_name, username)  # Retry after rate limit reset
-    except Exception as e:
-        log_and_print(f"Error checking owner status for '{username}': {str(e)}", "error")
-        return False
+    rate_limited = True
+    max_attempts = 2  # Prevent deep recursion
+    attempt = 0
+    
+    while rate_limited and attempt < max_attempts:
+        attempt += 1
+        try:
+            org = gh_client.get_organization(org_name)
+            result = any(member.login == username for member in org.get_members(role='admin'))
+            rate_limited = False  # Success, exit the loop
+            return result
+        except RateLimitExceededException:
+            log_and_print(f"Rate limit exceeded when checking if '{username}' is org owner, waiting for reset", "warning")
+            handle_rate_limit(gh_client)
+            # Will retry in the next loop iteration
+        except Exception as e:
+            log_and_print(f"Error checking owner status for '{username}': {str(e)}", "error")
+            return False
+    
+    return False  # Return false if we exhausted our attempts
 
 def user_exists_in_org(gh_client, org_name, username):
     """Check if a user exists in the organization"""
-    try:
-        if not username or not username.strip():
-            return False
-            
-        # First validate the user exists on GitHub
-        validated_username = validate_user(gh_client, username)
-        if not validated_username:
-            return False
-            
-        org = gh_client.get_organization(org_name)
-        try:
-            # Check if user is in the members list
-            members = org.get_members()
-            return any(member.login == validated_username for member in members)
-        except GithubException as e:
-            log_and_print(f"Error checking members for '{validated_username}': {str(e)}", "error")
-            return False
-            
-    except RateLimitExceededException:
-        handle_rate_limit(gh_client)
-        return user_exists_in_org(gh_client, org_name, username)  # Retry after rate limit reset
-    except Exception as e:
-        log_and_print(f"Error checking user existence for '{username}': {str(e)}", "error")
+    if not username or not username.strip():
         return False
-
-def check_team_sync_enabled(org_name, token):
-    """Check if team synchronization is enabled for the organization
-    Args:
-        org_name: Name of the organization
-        token: GitHub token
-    Returns:
-        bool: True if team sync is enabled, False otherwise
-    """
-    import requests
-    
-    headers = {
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json'
-    }
-    
-    url = f'https://api.github.com/orgs/{org_name}/team-sync/groups'
-    try:
-        response = requests.get(url, headers=headers, verify=False)
-        return response.status_code == 200
-    except:
+        
+    # First validate the user exists on GitHub
+    validated_username = validate_user(gh_client, username)
+    if not validated_username:
         return False
-
-def create_team_with_idp_mapping(org_name, team_name, token, description="", privacy="closed"):
-    """Create a team and set IDP mapping in a single API call if team sync is enabled
-    Args:
-        org_name: Name of the organization
-        team_name: Name of the team
-        token: GitHub token
-        description: Team description
-        privacy: Team privacy setting ('secret', 'closed', or 'visible')
-    Returns:
-        True if successful, False otherwise
-    """
-    import requests
     
-    # First check if team sync is enabled
-    if not check_team_sync_enabled(org_name, token):
-        log_and_print("Team synchronization is not enabled for this organization. Creating team without IDP mapping.", "warning")
-        headers = {
-            'Accept': 'application/vnd.github.v3+json',
-            'Authorization': f'Bearer {token}',
-            'Content-Type': 'application/json'
-        }
-        
-        # Create team without IDP mapping
-        create_url = f'https://api.github.com/orgs/{org_name}/teams'
-        data = {
-            'name': team_name,
-            'description': description,
-            'privacy': privacy,
-            'notification_setting': 'notifications_enabled'
-        }
-        
+    rate_limited = True
+    max_attempts = 2  # Prevent deep recursion
+    attempt = 0
+    
+    while rate_limited and attempt < max_attempts:
+        attempt += 1
         try:
-            response = requests.post(create_url, headers=headers, json=data, verify=False)
-            if response.status_code == 201:
-                log_and_print(f"Successfully created team '{team_name}' (without IDP mapping)", "success")
-                return True
-            else:
-                log_and_print(f"Failed to create team: {response.status_code} - {response.text}", "error")
+            org = gh_client.get_organization(org_name)
+            try:
+                # Check if user is in the members list
+                members = org.get_members()
+                result = any(member.login == validated_username for member in members)
+                rate_limited = False  # Success, exit the loop
+                return result
+            except GithubException as e:
+                log_and_print(f"Error checking members for '{validated_username}': {str(e)}", "error")
                 return False
+        except RateLimitExceededException:
+            log_and_print(f"Rate limit exceeded when checking if '{username}' is in org, waiting for reset", "warning")
+            handle_rate_limit(gh_client)
+            # Will retry in the next loop iteration
         except Exception as e:
-            log_and_print(f"Error creating team: {str(e)}", "error")
+            log_and_print(f"Error checking user existence for '{username}': {str(e)}", "error")
             return False
     
-    # If team sync is enabled, proceed with IDP mapping
-    headers = {
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json'
-    }
-    
-    # Get available IDP groups
-    groups_url = f'https://api.github.com/orgs/{org_name}/team-sync/groups'
-    log_and_print(f"Fetching IDP groups for organization '{org_name}'")
-    
-    try:
-        response = requests.get(groups_url, headers=headers, verify=False)
-        if response.status_code != 200:
-            log_and_print(f"Failed to get IDP groups: {response.status_code} - {response.text}", "error")
-            return False
-            
-        groups = response.json().get('groups', [])
-        if not groups:
-            log_and_print(f"No IDP groups found for organization '{org_name}'. Creating team without IDP mapping.", "warning")
-            return create_team_with_idp_mapping(org_name, team_name, token, description, privacy)
-            
-        # Find matching IDP group
-        matching_group = None
-        for group in groups:
-            if group['group_name'].lower() == team_name.lower():
-                matching_group = group
-                break
-                
-        if not matching_group:
-            log_and_print(f"No matching IDP group found for team '{team_name}'. Creating team without IDP mapping.", "warning")
-            return create_team_with_idp_mapping(org_name, team_name, token, description, privacy)
-        
-        # Create team with IDP mapping in a single call
-        create_url = f'https://api.github.com/orgs/{org_name}/teams'
-        data = {
-            'name': team_name,
-            'description': description,
-            'privacy': privacy,
-            'notification_setting': 'notifications_enabled',
-            'idp_group_mapping': {
-                'groups': [matching_group['group_name']],
-                'group_id': matching_group['group_id'],
-                'sync_group_attributes': True
-            }
-        }
-        
-        log_and_print(f"Creating team '{team_name}' with IDP mapping to group '{matching_group['group_name']}'")
-        response = requests.post(create_url, headers=headers, json=data, verify=False)
-        
-        if response.status_code == 201:
-            log_and_print(f"Successfully created team '{team_name}' with IDP mapping", "success")
-            return True
-        else:
-            log_and_print(f"Failed to create team with IDP mapping: {response.status_code} - {response.text}", "error")
-            return False
-            
-    except Exception as e:
-        log_and_print(f"Error creating team with IDP mapping: {str(e)}", "error")
-        return False
+    return False  # Return false if we exhausted our attempts
 
-def create_or_update_team(gh_target, org_name, team_name, description="", privacy="closed", map_idp_groups=False):
+def create_or_update_team(gh_target, org_name, team_name, description="", privacy="closed"):
     """Create a new team or get existing team in target organization
     Args:
         gh_target: GitHub instance for target organization
@@ -326,7 +241,6 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
         team_name: Name of team to create/update
         description: Team description
         privacy: Team privacy setting ('secret', 'closed', or 'visible')
-        map_idp_groups: Whether to map IDP groups
     """
     try:
         org = gh_target.get_organization(org_name)
@@ -336,106 +250,36 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
             team = next(team for team in org.get_teams() if team.name == team_name)
             log_and_print(f"Team '{team_name}' already exists in organization '{org_name}' with privacy '{team.privacy}'", "warning")
             
-            # For existing teams, update IDP mapping if requested
-            if map_idp_groups:
-                # First check if team sync is enabled
-                if not check_team_sync_enabled(org_name, os.getenv("GH_TARGET_TOKEN")):
-                    log_and_print("Team synchronization is not enabled for this organization. Skipping IDP mapping.", "warning")
-                    return team
-                
-                # Get available IDP groups
-                groups_url = f'https://api.github.com/orgs/{org_name}/team-sync/groups'
-                log_and_print(f"Fetching IDP groups for organization '{org_name}'")
-                
-                try:
-                    response = requests.get(groups_url, headers={
-                        'Accept': 'application/vnd.github.v3+json',
-                        'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}',
-                        'Content-Type': 'application/json'
-                    }, verify=False)
-                    if response.status_code != 200:
-                        log_and_print(f"Failed to get IDP groups: {response.status_code} - {response.text}", "error")
-                        return team
-                        
-                    groups = response.json().get('groups', [])
-                    if not groups:
-                        log_and_print(f"No IDP groups found for organization '{org_name}'", "warning")
-                        return team
-                        
-                    # Find matching IDP group
-                    matching_group = None
-                    for group in groups:
-                        if group['group_name'].lower() == team_name.lower():
-                            matching_group = group
-                            break
-                            
-                    if not matching_group:
-                        log_and_print(f"No matching IDP group found for team '{team_name}'", "warning")
-                        return team
-                    
-                    # Remove existing members if any
-                    members = list(team.get_members())
-                    if members:
-                        log_and_print(f"Removing {len(members)} members from team '{team_name}' before setting IDP mapping")
-                        for member in members:
-                            try:
-                                team.remove_membership(member)
-                                log_and_print(f"Removed member '{member.login}' from team '{team_name}'")
-                            except Exception as e:
-                                log_and_print(f"Error removing member '{member.login}' from team: {str(e)}", "error")
-                                return None
-                        
-                        # Wait a moment for member removal to take effect
-                        time.sleep(2)
-                    
-                    # Update IDP mapping
-                    data = {
-                        'idp_group_mapping': {
-                            'groups': [matching_group['group_name']],
-                            'group_id': matching_group['group_id'],
-                            'sync_group_attributes': True
-                        }
-                    }
-                    
-                    url = f'https://api.github.com/orgs/{org_name}/teams/{team.slug}'
-                    log_and_print(f"Setting IDP mapping for team '{team_name}' using group '{matching_group['group_name']}'")
-                    response = requests.patch(url, headers={
-                        'Accept': 'application/vnd.github.v3+json',
-                        'Authorization': f'Bearer {os.getenv("GH_TARGET_TOKEN")}',
-                        'Content-Type': 'application/json'
-                    }, json=data, verify=False)
-                    
-                    if response.status_code == 200:
-                        log_and_print(f"Successfully set IDP mapping for team '{team_name}' to group '{matching_group['group_name']}'", "success")
-                    else:
-                        log_and_print(f"Failed to set IDP mapping for team '{team_name}': {response.status_code} - {response.text}", "error")
-                        return None
-                
-                except Exception as e:
-                    log_and_print(f"Error setting IDP mapping for team '{team_name}': {str(e)}", "error")
-                    return None
-            
+            # Just return existing team
             return team
             
         except StopIteration:
-            # For new teams, create with IDP mapping in one call if requested
-            if map_idp_groups:
-                if create_team_with_idp_mapping(org_name, team_name, os.getenv("GH_TARGET_TOKEN"), description, privacy):
-                    return gh_target.get_organization(org_name).get_team_by_slug(team_name)
+            # Create a new team normally with retry capability
+            try:
+                team = org.create_team(
+                    name=team_name,
+                    description=description,
+                    privacy=privacy,
+                    notification_setting='notifications_enabled'
+                )
+                log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}'", "success")
+                return team
+            except GithubException as e:
+                # Handle specific GitHub exceptions
+                if e.status == 422:
+                    log_and_print(f"Validation failed while creating team '{team_name}': {str(e)}", "error")
+                elif e.status == 403:
+                    log_and_print(f"Permission denied while creating team '{team_name}': {str(e)}", "error")
+                else:
+                    log_and_print(f"GitHub error creating team '{team_name}': {str(e)}", "error")
+                raise  # Re-raise to trigger retry
             
-            # If not mapping IDP or if the combined creation failed, create normally
-            team = org.create_team(
-                name=team_name,
-                description=description,
-                privacy=privacy,
-                notification_setting='notifications_enabled'
-            )
-            log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}'", "success")
-            return team
-            
+    except RateLimitExceededException as e:
+        log_and_print(f"Rate limit exceeded while creating team '{team_name}': {str(e)}", "error")
+        raise  # Re-raise to trigger retry via decorator
     except Exception as e:
         log_and_print(f"Error creating/updating team '{team_name}' in '{org_name}': {str(e)}", "error")
-        return None
+        raise  # Re-raise to trigger retry via decorator
 
 def set_team_parent(gh_target, org_name, team, parent_team):
     """Set parent team for a team
@@ -478,14 +322,22 @@ def get_team_by_name(gh_target, org_name, team_name):
 
 def migrate_team_members(source_team, target_team, gh_target, target_org):
     """Migrate members from source team to target team"""
+    users_status = {}
+    member_details = []
+    members_migrated = 0
+    members_failed = 0
+    
     try:
-        users_status = {}
-        member_details = []
-        members_migrated = 0
-        members_failed = 0
-        
-        # Get source team members
-        source_members = list(source_team.get_members())
+        # Get source team members with rate limit handling
+        source_members = []
+        try:
+            source_members = list(source_team.get_members())
+        except RateLimitExceededException:
+            log_and_print(f"Rate limit exceeded when getting members for team '{source_team.name}'. Waiting for reset...", "warning")
+            handle_rate_limit(source_team._requester._Requester__connection.rate_limiting)
+            # Try again after waiting
+            source_members = list(source_team.get_members())
+            
         log_and_print(f"Found {len(source_members)} members in source team '{source_team.name}'")
         
         for member in source_members:
@@ -502,13 +354,26 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                     member_details.append(f"{member.login}: Skipped - User not found in target organization")
                     continue
                 
-                # Get user's role in source team
-                log_and_print(f"Checking current role for user '{member.login}' in team '{source_team.name}'")
-                role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
+                # Get user's role in source team with rate limit handling
+                role = None
+                try:
+                    log_and_print(f"Checking current role for user '{member.login}' in team '{source_team.name}'")
+                    role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
+                except RateLimitExceededException:
+                    log_and_print(f"Rate limit exceeded when checking role for '{member.login}'. Waiting for reset...", "warning")
+                    handle_rate_limit(source_team._requester._Requester__connection.rate_limiting)
+                    # Try again after waiting
+                    role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
                 
                 # Add user to target team with appropriate role
                 log_and_print(f"Adding/Updating user '{member.login}' with role '{role}' to team '{source_team.name}'")
-                target_team.add_membership(member, role=role)
+                try:
+                    target_team.add_membership(member, role=role)
+                except RateLimitExceededException:
+                    log_and_print(f"Rate limit exceeded when adding '{member.login}'. Waiting for reset...", "warning")
+                    handle_rate_limit(target_team._requester._Requester__connection.rate_limiting)
+                    # Try again after waiting
+                    target_team.add_membership(member, role=role)
                 
                 users_status[member.login] = {
                     'status': 'success',
@@ -518,6 +383,14 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                 member_details.append(f"{member.login}: Success - Added as {role}")
                 log_and_print(f"Successfully added {member.login} as {role} to team '{source_team.name}'", "success")
                 
+            except RateLimitExceededException as e:
+                log_and_print(f"Rate limit exceeded when processing '{member.login}'. This user will be skipped.", "error")
+                users_status[member.login] = {
+                    'status': 'failed',
+                    'error': f"Rate limit exceeded: {str(e)}"
+                }
+                members_failed += 1
+                member_details.append(f"{member.login}: Failed - Rate limit exceeded")
             except Exception as e:
                 users_status[member.login] = {
                     'status': 'failed',
@@ -535,15 +408,25 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             'member_details': member_details
         }
             
+    except RateLimitExceededException as e:
+        error_msg = f"Rate limit exceeded during team member migration: {str(e)}"
+        log_and_print(error_msg, "error")
+        return {
+            'success': False,
+            'total_members': 0,
+            'members_migrated': members_migrated,
+            'members_failed': members_failed,
+            'member_details': member_details + [f"Error: Rate limit exceeded"]
+        }
     except Exception as e:
         error_msg = f"Error migrating members for team '{source_team.name}': {str(e)} \nError type: {type(e)} \nError details: {str(e)}"
         log_and_print(error_msg, "error")
         return {
             'success': False,
             'total_members': 0,
-            'members_migrated': 0,
-            'members_failed': 0,
-            'member_details': [f"Error: {str(e)}"]
+            'members_migrated': members_migrated,
+            'members_failed': members_failed,
+            'member_details': member_details + [f"Error: {str(e)}"]
         }
 
 def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate=None, migrate_users=False, map_idp_groups=False, migrate_parent_child=False):
@@ -581,38 +464,43 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                     target_org,
                     team_name,
                     source_team.description or "",
-                    source_team.privacy,
-                    map_idp_groups
+                    source_team.privacy
                 )
                 
                 if target_team:
                     # Update IDP mapping status
-                    if map_idp_groups:
-                        team_details['idp_mapping_status'] = 'success'
-                    
-                    # If map_idp_groups is true, remove all existing members from target team
-                    # because membership will be managed by IDP group mapping
+                    # If map_idp_groups is true
                     if map_idp_groups:
                         try:
+                            # Step 1: Remove all existing members from the target team
                             log_and_print(f"IDP groups mapping enabled: Removing all existing members from target team '{team_name}'")
                             
                             # Get all members from the target team
                             target_members = list(target_team.get_members())
                             if target_members:
                                 member_usernames = [member.login for member in target_members]
-                                token = os.getenv("GH_TARGET_TOKEN")
                                 
                                 # Remove all members from the target team
                                 success_count, failed_count, details = remove_users_from_team(
-                                    target_org, team_name, token, member_usernames)
+                                    target_org, team_name, GH_TARGET_TOKEN, member_usernames)
                                 
                                 log_and_print(f"Removed {success_count} members from team '{team_name}', {failed_count} failed")
                                 if failed_count > 0:
                                     log_and_print(f"Failed to remove some members from team '{team_name}'.", "warning")
                             else:
                                 log_and_print(f"No existing members found in target team '{team_name}'")
+                            
+                            # Map the team to IDP group by name
+                            log_and_print(f"Mapping team '{team_name}' to IDP group with matching name")
+                            if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN):
+                                team_details['idp_mapping_status'] = 'success'
+                                log_and_print(f"Successfully mapped team '{team_name}' to IDP group")
+                            else:
+                                team_details['idp_mapping_status'] = 'failed'
+                                log_and_print(f"Failed to map team '{team_name}' to IDP group")
                         except Exception as e:
-                            log_and_print(f"Error removing existing members from team '{team_name}': {str(e)}", "error")
+                            log_and_print(f"Error setting up IDP mapping for team '{team_name}': {str(e)}", "error")
+                            team_details['idp_mapping_status'] = 'failed'
                     
                     # Migrate team members if flag is set and IDP groups are not mapped
                     # (since IDP will handle membership if mapping is enabled)
@@ -693,8 +581,12 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
         
         return all(status == "success" for status in migration_status.values())
             
-    except RateLimitExceededException:
+    except RateLimitExceededException as e:
+        log_and_print(f"Rate limit exceeded during team migration: {str(e)}", "error")
+        log_and_print("Waiting for rate limit reset before continuing...")
+        # Wait for rate limit reset
         handle_rate_limit(gh_source)
+        # Continue from where we left off
         return migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate, migrate_users, map_idp_groups, migrate_parent_child)
     except Exception as e:
         log_and_print(f"Error during team migration: {str(e)}", "error")
@@ -795,29 +687,52 @@ def remove_users_from_team(org_name, team_slug, token, users):
     failed_count = 0
     details = []
     
-    for username in users:
-        username = username.strip()
-        if not username:
-            continue
+    # Break users into batches to avoid overwhelming API
+    batch_size = 10
+    user_batches = [users[i:i + batch_size] for i in range(0, len(users), batch_size)]
+    
+    for batch in user_batches:
+        for username in batch:
+            username = username.strip()
+            if not username:
+                continue
+                
+            remove_url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/memberships/{username}'
             
-        remove_url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/memberships/{username}'
-        
-        try:
-            log_and_print(f"Removing user '{username}' from team '{team_slug}'")
-            response = requests.delete(remove_url, headers=headers, verify=False)
-            
-            if response.status_code in [204, 404]:  # 204: Success, 404: User not in team
-                success_count += 1
-                details.append(f"{username}: Success - Removed from team")
-                log_and_print(f"Successfully removed user '{username}' from team '{team_slug}'", "success")
-            else:
+            try:
+                log_and_print(f"Removing user '{username}' from team '{team_slug}'")
+                response = requests.delete(remove_url, headers=headers, verify=False)
+                
+                if response.status_code in [204, 404]:  # 204: Success, 404: User not in team
+                    success_count += 1
+                    details.append(f"{username}: Success - Removed from team")
+                    log_and_print(f"Successfully removed user '{username}' from team '{team_slug}'", "success")
+                elif response.status_code == 403:
+                    # Permission denied - log but don't retry
+                    failed_count += 1
+                    details.append(f"{username}: Failed - Permission denied - {response.text}")
+                    log_and_print(f"Permission denied removing user '{username}': {response.text}", "error")
+                elif response.status_code >= 500:
+                    # Server error - raise to trigger retry
+                    details.append(f"{username}: Failed (will retry) - {response.status_code} - {response.text}")
+                    log_and_print(f"Server error removing user '{username}' (will retry): {response.status_code}", "warning")
+                    response.raise_for_status()
+                else:
+                    failed_count += 1
+                    details.append(f"{username}: Failed - {response.status_code} - {response.text}")
+                    log_and_print(f"Failed to remove user '{username}': {response.status_code} - {response.text}", "error")
+            except requests.exceptions.RequestException as e:
+                # For network or GitHub API exceptions, allow retry mechanism to work
+                log_and_print(f"Network error removing user '{username}' (will retry): {str(e)}", "warning")
+                raise
+            except Exception as e:
                 failed_count += 1
-                details.append(f"{username}: Failed - {response.status_code} - {response.text}")
-                log_and_print(f"Failed to remove user '{username}': {response.status_code} - {response.text}", "error")
-        except Exception as e:
-            failed_count += 1
-            details.append(f"{username}: Failed - {str(e)}")
-            log_and_print(f"Error removing user '{username}': {str(e)}", "error")
+                details.append(f"{username}: Failed - {str(e)}")
+                log_and_print(f"Error removing user '{username}': {str(e)}", "error")
+        
+        # Small delay between batches to avoid rate limiting
+        if len(user_batches) > 1 and batch != user_batches[-1]:
+            time.sleep(1)
     
     return success_count, failed_count, details
 
@@ -855,48 +770,93 @@ def get_external_group_id(org_name, token, group_id):
         log_and_print(f"Error getting external group: {str(e)}", "error")
         return None
 
-def map_external_group_to_team(org_name, team_slug, token, group_id):
+def map_external_group_to_team(org_name, team_slug, token, group_id=None):
     """Map an external group to a GitHub team
     
     Args:
         org_name: Name of the organization
         team_slug: Slug of the team
         token: GitHub token
-        group_id: External group ID
+        group_id: External group ID (optional, if None will look up by team name)
     
     Returns:
         bool: True if successful, False otherwise
     """
-    # First verify the group exists
-    group_data = get_external_group_id(org_name, token, group_id)
-    if not group_data:
-        log_and_print(f"Cannot map team to non-existent group ID '{group_id}'", "error")
-        return False
-    
-    headers = {
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json'
-    }
-    
-    url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/external-groups'
-    data = {
-        'group_id': group_id
-    }
-    
     try:
-        log_and_print(f"Mapping team '{team_slug}' to external group '{group_data.get('group_name')}' with ID '{group_id}'")
+        headers = {
+            'Accept': 'application/vnd.github.v3+json',
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        
+        # If group_id not provided, look it up using team name
+        if not group_id:
+            log_and_print(f"Looking up external group ID for team '{team_slug}'")
+            external_groups_url = f'https://api.github.com/orgs/{org_name}/external-groups?display_name={team_slug}'
+            response = requests.get(external_groups_url, headers=headers, verify=False)
+            
+            if response.status_code != 200:
+                log_and_print(f"Failed to get external groups by display name: {response.status_code} - {response.text}", "error")
+                return False
+                
+            groups = response.json().get('groups', [])
+            if not groups:
+                log_and_print(f"No external group found matching team name '{team_slug}'", "warning")
+                return False
+                
+            # Find the best matching group by name
+            matching_group = next((g for g in groups if g['display_name'].lower() == team_slug.lower()), None)
+            if not matching_group:
+                # Try partial match
+                matching_group = next((g for g in groups if team_slug.lower() in g['display_name'].lower()), None)
+            
+            if not matching_group:
+                log_and_print(f"No matching external group found for team '{team_slug}'", "warning")
+                return False
+                
+            group_id = matching_group['group_id']
+            group_name = matching_group['display_name']
+            log_and_print(f"Found matching external group '{group_name}' with ID '{group_id}'", "success")
+        else:
+            # Verify the group exists if ID was provided
+            group_data = get_external_group_id(org_name, token, group_id)
+            if not group_data:
+                log_and_print(f"Cannot map team to non-existent group ID '{group_id}'", "error")
+                return False
+            group_name = group_data.get('group_name', 'Unknown Group')
+        
+        # Map team to external group
+        url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/external-groups'
+        data = {
+            'group_id': group_id
+        }
+        
+        log_and_print(f"Mapping team '{team_slug}' to external group '{group_name}' with ID '{group_id}'")
         response = requests.put(url, headers=headers, json=data, verify=False)
         
         if response.status_code in [200, 201]:
-            log_and_print(f"Successfully mapped team '{team_slug}' to external group '{group_data.get('group_name')}'", "success")
+            log_and_print(f"Successfully mapped team '{team_slug}' to external group '{group_name}'", "success")
             return True
+        elif response.status_code == 404:
+            log_and_print(f"Team '{team_slug}' or external group not found: {response.text}", "error")
+            return False
+        elif response.status_code == 422:
+            log_and_print(f"Validation failed for team '{team_slug}' mapping: {response.text}", "error")
+            return False
+        elif response.status_code == 403:
+            log_and_print(f"Permission denied for mapping team '{team_slug}' to external group: {response.text}", "error")
+            return False
         else:
             log_and_print(f"Failed to map team to external group: {response.status_code} - {response.text}", "error")
+            # For server errors (500s) or network issues, raise the exception to trigger retry
+            response.raise_for_status()
             return False
+    except requests.exceptions.RequestException as e:
+        log_and_print(f"Network error mapping team to external group: {str(e)}", "error")
+        raise  # Raise to trigger retry
     except Exception as e:
         log_and_print(f"Error mapping team to external group: {str(e)}", "error")
-        return False
+        raise  # Raise to trigger retry
 
 def main():
     """Main function"""
@@ -904,13 +864,15 @@ def main():
     
     setup_logging(args.output_folder)
     
-    # Get GitHub tokens
-    source_token = os.getenv(args.source_token_env)
-    if not source_token:
+    # Get GitHub tokens and set globals
+    global GH_SOURCE_TOKEN, GH_TARGET_TOKEN
+    
+    GH_SOURCE_TOKEN = os.getenv(args.source_token_env)
+    if not GH_SOURCE_TOKEN:
         raise ValueError(f"Environment variable '{args.source_token_env}' not set or empty")
     
-    target_token = os.getenv(args.target_token_env)
-    if not target_token:
+    GH_TARGET_TOKEN = os.getenv(args.target_token_env)
+    if not GH_TARGET_TOKEN:
         raise ValueError(f"Environment variable '{args.target_token_env}' not set or empty")
     
     try:
@@ -923,17 +885,15 @@ def main():
             import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         
-        # Initialize GitHub clients
-        GH_SOURCE_BASE_API_URL = "https://api.github.com"
-        GH_TARGET_BASE_API_URL = "https://api.github.com"
+
         
         gh_source = Github(
-            auth=Auth.Token(source_token),
+            auth=Auth.Token(GH_SOURCE_TOKEN),
             verify=source_verify,
             base_url=GH_SOURCE_BASE_API_URL
         )
         gh_target = Github(
-            auth=Auth.Token(target_token),
+            auth=Auth.Token(GH_TARGET_TOKEN),
             verify=target_verify,
             base_url=GH_TARGET_BASE_API_URL
         )
