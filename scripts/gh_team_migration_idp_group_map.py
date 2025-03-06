@@ -642,7 +642,7 @@ def create_team_direct(org_name, token, team_name, description="", privacy="clos
         'Content-Type': 'application/json'
     }
     
-    create_url = f'https://api.github.com/orgs/{org_name}/teams'
+    create_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/teams"
     data = {
         'name': team_name,
         'description': description,
@@ -697,7 +697,7 @@ def remove_users_from_team(org_name, team_slug, token, users):
             if not username:
                 continue
                 
-            remove_url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/memberships/{username}'
+            remove_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/memberships/{username}"
             
             try:
                 log_and_print(f"Removing user '{username}' from team '{team_slug}'")
@@ -753,7 +753,7 @@ def get_external_group_id(org_name, token, group_id):
         'Content-Type': 'application/json'
     }
     
-    url = f'https://api.github.com/orgs/{org_name}/external-groups/{group_id}'
+    url = f"{GH_SOURCE_BASE_API_URL}/orgs/{org_name}/external-groups/{group_id}"
     
     try:
         log_and_print(f"Fetching external group with ID '{group_id}' for organization '{org_name}'")
@@ -792,7 +792,7 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
         # If group_id not provided, look it up using team name
         if not group_id:
             log_and_print(f"Looking up external group ID for team '{team_slug}'")
-            external_groups_url = f'https://api.github.com/orgs/{org_name}/external-groups?display_name={team_slug}'
+            external_groups_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups?display_name={team_slug}"
             response = requests.get(external_groups_url, headers=headers, verify=False)
             
             if response.status_code != 200:
@@ -826,7 +826,7 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
             group_name = group_data.get('group_name', 'Unknown Group')
         
         # Map team to external group
-        url = f'https://api.github.com/orgs/{org_name}/teams/{team_slug}/external-groups'
+        url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/external-groups"
         data = {
             'group_id': group_id
         }
