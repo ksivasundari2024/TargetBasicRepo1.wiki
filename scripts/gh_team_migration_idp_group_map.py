@@ -805,17 +805,17 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
                 return False
                 
             # Find the best matching group by name
-            matching_group = next((g for g in groups if g['display_name'].lower() == team_slug.lower()), None)
+            matching_group = next((g for g in groups if g['group_name'].lower() == team_slug.lower()), None)
             if not matching_group:
                 # Try partial match
-                matching_group = next((g for g in groups if team_slug.lower() in g['display_name'].lower()), None)
+                matching_group = next((g for g in groups if team_slug.lower() in g['group_name'].lower()), None)
             
             if not matching_group:
                 log_and_print(f"No matching external group found for team '{team_slug}'", "warning")
                 return False
                 
             group_id = matching_group['group_id']
-            group_name = matching_group['display_name']
+            group_name = matching_group['group_name']
             log_and_print(f"Found matching external group '{group_name}' with ID '{group_id}'", "success")
         else:
             # Verify the group exists if ID was provided
@@ -832,7 +832,7 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
         }
         
         log_and_print(f"Mapping team '{team_slug}' to external group '{group_name}' with ID '{group_id}'")
-        response = requests.put(url, headers=headers, json=data, verify=False)
+        response = requests.patch(url, headers=headers, json=data, verify=False)
         
         if response.status_code in [200, 201]:
             log_and_print(f"Successfully mapped team '{team_slug}' to external group '{group_name}'", "success")
