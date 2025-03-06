@@ -284,10 +284,11 @@ def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, s
         migrated_releases = 0
         failed_releases = 0
         
+        r_count = 1
         # Process each release
         for release in source_releases:
             try:
-                log_and_print(f"...Migrating release: {release.title} (tag: {release.tag_name})...")
+                log_and_print(f"...Migrating release {r_count} of {total_releases}: [ {release.title} (tag: {release.tag_name}) ]...")
                 
                 # Check if release with this tag already exists in target
                 target_releases = list(target_repo.get_releases())
@@ -296,6 +297,7 @@ def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, s
                 if release.tag_name in existing_tags:
                     log_and_print(f"...Release with tag {release.tag_name} already exists in target repository. Skipping.")
                     migrated_releases += 1
+                    r_count += 1
                     continue
                 
                 # Create the release in target repository
@@ -316,6 +318,8 @@ def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, s
             except Exception as release_error:
                 log_and_print(f"...Error migrating release {release.title}: {str(release_error)}", "error")
                 failed_releases += 1
+
+            r_count += 1
         
         return total_releases, migrated_releases, failed_releases
         
