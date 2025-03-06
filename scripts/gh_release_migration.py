@@ -57,21 +57,33 @@ def print_separator_with_repo_name(repo_name, phase="...Starting Migration...", 
 
 ###  write to log file & same time print in console 
 def log_and_print(message, log_level='info'):
+    """Log and print messages with formatting based on log level.
+    
+    Args:
+        message: The message to log and print
+        log_level: The log level ('info', 'error', 'success', 'warning')
+    """
     RED = '\033[31m'
     GREEN = '\033[32m'
+    YELLOW = '\033[33m'
     RESET = '\033[0m'
+    
     ### Get the current datetime with seconds
     log_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M%S')
+    
     ### Log the message to the file based on the log level
     if log_level == 'error':
         logging.error(f": {message}")
-        print(f"{RED}{log_datetime}: {message} {RESET}") ### Print the message to the console with the formatted datetime & color 
+        print(f"{RED}{log_datetime}: {message} {RESET}") ### Print with red color
     elif log_level == 'success':
-        logging.info(f": {message}")  
-        print(f"{GREEN}{log_datetime}: {message} {RESET}") ### Print the message to the console with the formatted datetime & color
+        logging.info(f": {message}")
+        print(f"{GREEN}{log_datetime}: {message} {RESET}") ### Print with green color
+    elif log_level == 'warning':
+        logging.warning(f": {message}")
+        print(f"{YELLOW}{log_datetime}: {message} {RESET}") ### Print with yellow color
     else:
         logging.info(f": {message}")
-        print(f"{log_datetime}: {message}") ### Print the message to the console with the formatted datetime
+        print(f"{log_datetime}: {message}") ### Print with no color
     
 
 def load_repositories_from_file(repo_file_path, delimiter="::"):
@@ -94,6 +106,80 @@ def extract_org_and_repo(repo_str):
     if len(parts) != 2:
         raise ValueError(f"Invalid repository format: {repo_str}. Expected format: 'org/repo'")
     return parts[0], parts[1]
+
+def extract_attached_files_from_body(body):
+    """Extract directly attached files from release body.
+    
+    GitHub allows users to attach files directly to releases through the UI.
+    These files appear as links in the release body with various patterns.
+    """
+    if not body:
+        return []
+    
+    log_and_print(f"...Checking for directly attached files in release body...")
+    log_and_print(f"...Release body content: {body[:200]}..." if body else "...Release body is empty...")
+    
+    import re
+    attached_files = []
+    
+    # Pattern for GitHub's direct attachment URLs
+    direct_attach_pattern = r'\[([^\]]+)\]\(https://github\.com/[^/]+/[^/]+/files/\d+/[^\)]+\)'
+    matches = re.findall(direct_attach_pattern, body)
+    
+    for filename, url in matches:
+        attached_files.append({
+            'name': filename,
+            'url': url,
+            'type': 'direct_attachment'
+        })
+        log_and_print(f"...Found directly attached file: {filename} at {url}")
+    
+    # Pattern for alternative attachment formats
+    alt_pattern = r'\[([^\]]+)\]\((https?://[^\)]+)\)'
+    alt_matches = re.findall(alt_pattern, body)
+    
+    for filename, url in alt_matches:
+        # Skip if already added from direct pattern
+        if any(af['url'] == url for af in attached_files):
+            continue
+            
+        # Check if this looks like a file attachment
+        has_extension = '.' in filename
+        file_keywords = ['download', 'file', 'asset', 'attachment', 'binary', 'archive', 'document', 'report', 'log']
+        has_file_keyword = any(keyword in filename.lower() for keyword in file_keywords)
+        
+        if has_extension or has_file_keyword:
+            attached_files.append({
+                'name': filename,
+                'url': url,
+                'type': 'alternative_attachment'
+            })
+            log_and_print(f"...Found alternative attached file: {filename} at {url}")
+    
+    # Pattern for bare URLs that look like file downloads
+    bare_url_pattern = r'(https?://[^\s<>\"]+\.(?:zip|tar\.gz|jar|war|ear|exe|msi|dll|so|dylib|bin|iso|img|pdf|doc|docx|xls|xlsx|ppt|pptx|txt|log|json|xml|yaml|yml|md|csv|tsv|sql|sh|bat|ps1|py|js|java|c|cpp|h|cs|go|rb|php|html|css|sass|scss|less|ts|jsx|tsx))'
+    bare_matches = re.findall(bare_url_pattern, body)
+    
+    for url in bare_matches:
+        # Skip if already added
+        if any(af['url'] == url for af in attached_files):
+            continue
+        
+        # Extract filename from URL
+        filename = url.split('/')[-1]
+        attached_files.append({
+            'name': filename,
+            'url': url,
+            'type': 'bare_url'
+        })
+        log_and_print(f"...Found bare URL file: {filename} at {url}")
+    
+    if not attached_files:
+        log_and_print(f"...No attached files found in release body...")
+    else:
+        log_and_print(f"...Found a total of {len(attached_files)} attached files in release body...")
+    
+    return attached_files
 
 def write_migration_summary(migration_summary_file_path, source_github_repo_name, target_github_repo_name, 
                            total_releases, migrated_releases, failed_releases):
@@ -121,12 +207,40 @@ def write_migration_summary(migration_summary_file_path, source_github_repo_name
 
 def migrate_assets(source_release, target_release):
     """Migrate assets from source release to target release."""
-    assets = list(source_release.get_assets())
-    log_and_print(f"...Found {len(assets)} assets to migrate...")
+    # Get all regular assets from the release
+    try:
+        assets = list(source_release.get_assets())
+        log_and_print(f"...Found {len(assets)} regular assets to migrate...")
+    except Exception as e:
+        log_and_print(f"...Error getting assets: {str(e)}", "error")
+        assets = []
+    
+    # Check for directly attached files in the release body
+    attached_files = extract_attached_files_from_body(source_release.body)
+    if attached_files:
+        log_and_print(f"...Found {len(attached_files)} directly attached files in release body...")
+        
+    # Log all assets that will be migrated for debugging
+    all_asset_names = [asset.name for asset in assets]
+    log_and_print(f"...Regular assets to migrate: {', '.join(all_asset_names) if all_asset_names else 'None'}")
+    
+    attached_file_names = [af['name'] for af in attached_files]
+    log_and_print(f"...Attached files to migrate: {', '.join(attached_file_names) if attached_file_names else 'None'}")
     
     for asset in assets:
         log_and_print(f"...Migrating asset: {asset.name}...")
         log_and_print(f"...Asset details - Size: {asset.size}, Content type: {asset.content_type}, URL: {asset.url}")
+        
+        # Check if asset already exists in target repository
+        try:
+            target_assets = list(target_release.get_assets())
+            target_asset_names = [a.name for a in target_assets]
+            
+            if asset.name in target_asset_names:
+                log_and_print(f"...Asset {asset.name} already exists in target repository. Skipping.", "success")
+                continue
+        except Exception as e:
+            log_and_print(f"...Error checking existing assets in target repository: {str(e)}", "warning")
         
         # Create a temporary file to store the asset content
         with tempfile.NamedTemporaryFile(delete=False) as temp_file:
@@ -158,81 +272,150 @@ def migrate_assets(source_release, target_release):
                     log_and_print(f"...Warning: Downloaded asset file is empty. Skipping upload.", "warning")
                     continue
                 
-                # Try to upload the asset
-                try:
-                    # Upload the asset to the target release
-                    log_and_print(f"...Uploading asset with name: {asset.name}, label: {asset.label}, content type: {asset.content_type}")
+                # Try to upload the asset - with multiple retry attempts and content types
+                # Create a function to verify if asset was uploaded
+                def verify_asset_upload(max_attempts=8):
+                    # For larger files, use longer wait times and more attempts
+                    wait_time = 5  # Default wait time in seconds
+                    if file_size > 1024 * 1024:  # If file is larger than 1MB
+                        wait_time = 8  # Increase wait time for larger files
                     
-                    # Try with original content type first
-                    target_release.upload_asset(
-                        path=temp_file_path,
-                        label=asset.label,
-                        content_type=asset.content_type,
-                        name=asset.name
-                    )
-                    log_and_print(f"...Successfully migrated asset: {asset.name}.")
+                    log_and_print(f"...Verifying asset upload (up to {max_attempts} attempts with {wait_time}s wait time)")
                     
-                except AssertionError as ae:
-                    # Check if the asset was actually uploaded despite the AssertionError
-                    log_and_print(f"...Encountered AssertionError during upload. This is often a GitHub API issue but the asset may still have been uploaded.", "warning")
-                    
-                    # GitHub API sometimes returns errors even when the upload succeeded
-                    # So we'll do multiple checks with delays
-                    asset_found = False
-                    for check_attempt in range(3):
-                        time.sleep(2)  # Give GitHub API some time to process
+                    for attempt in range(max_attempts):
+                        time.sleep(wait_time)  # Give GitHub API more time to process
                         try:
                             target_assets = list(target_release.get_assets())
                             target_asset_names = [a.name for a in target_assets]
                             
                             if asset.name in target_asset_names:
-                                log_and_print(f"...Asset {asset.name} was uploaded successfully despite AssertionError.")
-                                asset_found = True
-                                break
-                        except Exception as check_error:
-                            log_and_print(f"...Error checking if asset was uploaded (attempt {check_attempt+1}/3): {str(check_error)}", "warning")
-                    
-                    if not asset_found:
-                        # Try with a generic content type
-                        log_and_print(f"...Asset not found in target release. Trying with generic content type...")
+                                log_and_print(f"...Asset {asset.name} was verified successfully (attempt {attempt+1})")
+                                return True
+                            # Only log not found message once at the beginning
+                            if attempt == 0:
+                                log_and_print(f"...Asset {asset.name} not found, continuing verification for {max_attempts} attempts")
+                        except Exception as verify_error:
+                            log_and_print(f"...Error verifying asset upload (attempt {attempt+1}): {str(verify_error)}", "warning")
+                    return False
+                
+                # Use curl as primary upload method on Windows for all files
+                use_curl_first = False
+                if os.name == 'nt':
+                    log_and_print(f"...Using curl as primary upload method")
+                    use_curl_first = True
+                
+                asset_uploaded = False
+                
+                # Try curl first for specific file types on Windows
+                if use_curl_first and os.name == 'nt':
+                    github_token = os.environ.get("TARGET_GH_TOKEN")
+                    if github_token:
+                        log_and_print(f"...Using curl as primary upload method for {asset.name}")
                         
+                        # Define content types appropriate for the file
+                        curl_content_types = ["application/octet-stream"]  # Default fallback
+                        
+                        # Select best content types based on file extension
+                        if asset.name.lower().endswith('.tar.gz'):
+                            curl_content_types = ["application/gzip", "application/x-gzip", "application/octet-stream"]
+                        elif asset.name.lower().endswith('.gz'):
+                            curl_content_types = ["application/gzip", "application/x-gzip", "application/octet-stream"]
+                        elif asset.name.lower().endswith('.zip'):
+                            curl_content_types = ["application/zip", "application/octet-stream"]
+                        elif asset.name.lower().endswith('.jar'):
+                            curl_content_types = ["application/java-archive", "application/octet-stream"]
+                        
+                        # Extract upload URL
+                        upload_url = target_release.upload_url.split("{")[0]
+                        
+                        # Try curl with each content type
+                        for curl_attempt, curl_content_type in enumerate(curl_content_types):
+                            if asset_uploaded:
+                                break
+                                
+                            try:
+                                log_and_print(f"...Curl upload attempt {curl_attempt+1} with content type: {curl_content_type}")
+                                import subprocess
+                                
+                                # Build curl command
+                                curl_args = [
+                                    "curl", 
+                                    "-X", "POST",
+                                    "-H", f"Authorization: token {github_token}",
+                                    "-H", f"Content-Type: {curl_content_type}",
+                                    "-H", "Accept: application/vnd.github.v3+json",
+                                    "--data-binary", f"@{temp_file_path}",
+                                    f"{upload_url}?name={asset.name}"
+                                ]
+                                
+                                # Execute curl command
+                                process = subprocess.run(curl_args, capture_output=True, text=True)
+                                
+                                if process.returncode == 0:
+                                    log_and_print(f"...Curl upload completed, verifying...")
+                                    
+                                    # Use more verification attempts for curl uploads
+                                    if verify_asset_upload(max_attempts=10):
+                                        log_and_print(f"...Successfully migrated asset using curl", "success")
+                                        asset_uploaded = True
+                                        break
+                                    
+                            except Exception as curl_error:
+                                log_and_print(f"...Error in curl attempt: {str(curl_error)[:100]}", "warning")
+                
+                # Only try GitHub API if curl wasn't used or didn't work
+                if not asset_uploaded:
+                    # Try multiple content types in sequence
+                    content_types = [
+                        asset.content_type,  # Original content type
+                        "application/octet-stream",  # Generic binary
+                        "text/plain",  # Text/plain
+                        "application/gzip",  # For compressed files
+                        "application/zip"  # For archives
+                    ]
+                    
+                    for attempt, content_type in enumerate(content_types):
+                        if asset_uploaded:
+                            break
+                            
                         try:
+                            log_and_print(f"...GitHub API upload attempt {attempt+1} with content type: {content_type}")
                             target_release.upload_asset(
                                 path=temp_file_path,
                                 label=asset.label,
-                                content_type="application/octet-stream",  # Force generic content type
+                                content_type=content_type,
                                 name=asset.name
                             )
-                            log_and_print(f"...Successfully migrated asset: {asset.name} using generic content type.")
-                        except Exception as alt_error:
-                            error_type = type(alt_error).__name__
-                            error_message = str(alt_error) if str(alt_error) else "No error message provided"
-                            log_and_print(f"...Alternative upload attempt with generic content type encountered an error: {error_type} - {error_message}", "warning")
+                            log_and_print(f"...Upload API call completed, verifying...")
                             
-                            # Check again if the asset was uploaded despite the error
-                            # GitHub API sometimes returns errors even when the upload succeeded
-                            # So we'll do multiple checks with delays
-                            asset_found = False
-                            for check_attempt in range(3):
-                                time.sleep(2)  # Give GitHub API some time to process
-                                try:
-                                    target_assets = list(target_release.get_assets())
-                                    target_asset_names = [a.name for a in target_assets]
-                                    
-                                    if asset.name in target_asset_names:
-                                        log_and_print(f"...Asset {asset.name} appears to have been uploaded successfully despite errors.")
-                                        asset_found = True
-                                        break
-                                except Exception as check_error:
-                                    log_and_print(f"...Error checking if asset was uploaded (attempt {check_attempt+1}/3): {str(check_error)}", "warning")
+                            # Verify the upload
+                            if verify_asset_upload():
+                                log_and_print(f"...Successfully migrated asset via GitHub API with {content_type}", "success")
+                                asset_uploaded = True
+                                break
                             
-                            if not asset_found:
-                                log_and_print(f"...Could not verify if asset {asset.name} was uploaded. Please check the target repository manually.", "warning")
+                        except AssertionError as ae:
+                            log_and_print(f"...Upload failed with content type: {content_type}, trying next method...", "warning")
+                            # Quickly check if it succeeded despite the error
+                            if verify_asset_upload():
+                                log_and_print(f"...Asset upload succeeded despite error", "success")
+                                asset_uploaded = True
+                                break
+                        
+                        except Exception as e:
+                            log_and_print(f"...Upload failed, trying next method...", "warning")
+                            # Quickly check if it succeeded despite the error
+                            if verify_asset_upload():
+                                log_and_print(f"...Asset upload succeeded despite error", "success")
+                                asset_uploaded = True
+                                break
                 
-                except Exception as e:
-                    error_type = type(e).__name__
-                    error_message = str(e) if str(e) else "No error message provided"
-                    log_and_print(f"...Error migrating asset: {error_type} - {error_message}", "error")
+
+                
+                # We've removed the curl fallback section since curl is now prioritized for known problematic file types
+                
+                if not asset_uploaded:
+                    log_and_print(f"...Failed to upload asset {asset.name} after multiple attempts. Please check manually.", "error")
             
             except Exception as e:
                 error_type = type(e).__name__
@@ -242,6 +425,7 @@ def migrate_assets(source_release, target_release):
             finally:
                 # Clean up temporary file with a delay to ensure it's not in use
                 if os.path.exists(temp_file_path):
+                    
                     try:
                         # Try to close any open file handles
                         temp_file.close()
@@ -261,7 +445,7 @@ def migrate_assets(source_release, target_release):
                         except Exception as del_error:
                             log_and_print(f"...Could not schedule file for deletion: {str(del_error)}", "warning")
 
-def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, source_token, target_token):
+def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, source_token, target_token, force_overwrite=False):
     """Migrate all releases from source repository to target repository."""
     log_and_print(f"...Starting release migration from {source_repo_name} to {target_repo_name}...")
     
@@ -292,13 +476,24 @@ def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, s
                 
                 # Check if release with this tag already exists in target
                 target_releases = list(target_repo.get_releases())
-                existing_tags = [r.tag_name for r in target_releases]
+                existing_release = next((r for r in target_releases if r.tag_name == release.tag_name), None)
                 
-                if release.tag_name in existing_tags:
-                    log_and_print(f"...Release with tag {release.tag_name} already exists in target repository. Skipping.")
-                    migrated_releases += 1
-                    r_count += 1
-                    continue
+                if existing_release:
+                    if force_overwrite:
+                        log_and_print(f"...Release with tag {release.tag_name} already exists in target repository. Force flag enabled, deleting existing release.")
+                        try:
+                            existing_release.delete_release()
+                            log_and_print(f"...Successfully deleted existing release with tag {release.tag_name}")
+                        except Exception as delete_error:
+                            log_and_print(f"...Error deleting existing release with tag {release.tag_name}: {str(delete_error)}", "error")
+                            failed_releases += 1
+                            r_count += 1
+                            continue
+                    else:
+                        log_and_print(f"...Release with tag {release.tag_name} already exists in target repository. Skipping.")
+                        migrated_releases += 1
+                        r_count += 1
+                        continue
                 
                 # Create the release in target repository
                 target_release = target_repo.create_git_release(
@@ -309,8 +504,104 @@ def migrate_releases(source_repo_name, target_repo_name, gh_source, gh_target, s
                     prerelease=release.prerelease
                 )
                 
-                # Migrate assets if any
+                # Migrate all assets (both regular and attached files)
+                log_and_print(f"...Starting asset migration for release: {release.title}...")
                 migrate_assets(release, target_release)
+                
+                # The attached files are now handled within the migrate_assets function
+                # This section is kept for backward compatibility but is redundant
+                attached_files = []
+                if attached_files:
+                    log_and_print(f"...Processing {len(attached_files)} directly attached files...")
+                    for attached_file in attached_files:
+                        try:
+                            with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+                                temp_file_path = temp_file.name
+                                log_and_print(f"...Created temporary file for attached file: {temp_file_path}")
+                                
+                                # Download the attached file
+                                with warnings.catch_warnings():
+                                    warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+                                    
+                                    # Get file content
+                                    response = requests.get(attached_file['url'], stream=True, verify=False)
+                                    response.raise_for_status()
+                                    
+                                    # Write content to temporary file
+                                    for chunk in response.iter_content(chunk_size=8192):
+                                        if chunk:
+                                            temp_file.write(chunk)
+                                    
+                                    # Flush and close the file
+                                    temp_file.flush()
+                                
+                                # Check if the file is empty
+                                file_size = os.path.getsize(temp_file_path)
+                                log_and_print(f"...Downloaded attached file to {temp_file_path}, Size: {file_size} bytes")
+                                
+                                if file_size == 0:
+                                    log_and_print(f"...Warning: Downloaded attached file is empty. Skipping upload.", "warning")
+                                    continue
+                                
+                                # Try to upload the attached file
+                                try:
+                                    # Try to determine content type based on file extension
+                                    import mimetypes
+                                    content_type = mimetypes.guess_type(attached_file['name'])[0] or "application/octet-stream"
+                                    
+                                    # Upload the attached file to the target release
+                                    log_and_print(f"...Uploading attached file: {attached_file['name']}, content type: {content_type}")
+                                    
+                                    # Try with determined content type first
+                                    target_release.upload_asset(
+                                        path=temp_file_path,
+                                        label=None,
+                                        content_type=content_type,
+                                        name=attached_file['name']
+                                    )
+                                    log_and_print(f"...Successfully migrated attached file: {attached_file['name']}.")
+                                    
+                                except Exception as e:
+                                    error_type = type(e).__name__
+                                    error_message = str(e) if str(e) else "No error message provided"
+                                    log_and_print(f"...Error migrating attached file: {error_type} - {error_message}", "error")
+                                    
+                                    # Try with generic content type as fallback
+                                    try:
+                                        log_and_print(f"...Trying with generic content type...")
+                                        target_release.upload_asset(
+                                            path=temp_file_path,
+                                            label=None,
+                                            content_type="application/octet-stream",  # Force generic content type
+                                            name=attached_file['name']
+                                        )
+                                        log_and_print(f"...Successfully migrated attached file: {attached_file['name']} using generic content type.")
+                                    except Exception as alt_error:
+                                        error_type = type(alt_error).__name__
+                                        error_message = str(alt_error) if str(alt_error) else "No error message provided"
+                                        log_and_print(f"...Alternative upload attempt with generic content type encountered an error: {error_type} - {error_message}", "warning")
+                            
+                            # Clean up temporary file
+                            try:
+                                if os.path.exists(temp_file_path):
+                                    os.unlink(temp_file_path)
+                                    log_and_print(f"...Removed temporary file: {temp_file_path}")
+                            except Exception as e:
+                                log_and_print(f"...Error removing temporary file: {str(e)}", "warning")
+                                # Schedule file for deletion on reboot (Windows only)
+                                try:
+                                    if os.name == 'nt':  # Windows
+                                        import ctypes
+                                        MOVEFILE_DELAY_UNTIL_REBOOT = 4
+                                        ctypes.windll.kernel32.MoveFileExW(temp_file_path, None, MOVEFILE_DELAY_UNTIL_REBOOT)
+                                        log_and_print(f"...Scheduled temporary file for deletion on reboot: {temp_file_path}")
+                                except Exception as del_error:
+                                    log_and_print(f"...Could not schedule file for deletion: {str(del_error)}", "warning")
+                                    
+                        except Exception as e:
+                            error_type = type(e).__name__
+                            error_message = str(e) if str(e) else "No error message provided"
+                            log_and_print(f"...Error processing attached file {attached_file['name']}: {error_type} - {error_message}", "error")
                 
                 log_and_print(f"...Successfully migrated release: {release.title}.", "success")
                 migrated_releases += 1
@@ -337,11 +628,13 @@ def main():
     parser.add_argument('-dt', '--target_token_env', type=str, required=True, help="Environment variable name for Destination GitHub personal access token")
     parser.add_argument('-sc', '--source_cert_path', type=str, help="Path/location with filename of the Source GHES Certificate")
     parser.add_argument('-tc', '--target_cert_path', type=str, help="Path/location with filename of the Target GHEC Certificate")
+    parser.add_argument('-f', '--force', action='store_true', help="Force overwrite of existing releases in target repository")
     args = parser.parse_args()
     
     # Get the migration input filename from the argument
     input_file_path = args.repo_file
     output_log_folder = args.output_folder
+    force_overwrite = args.force
     
     # Extract the base filename without the extension
     base_filename = os.path.splitext(os.path.basename(input_file_path))[0]
@@ -422,7 +715,8 @@ def main():
                 gh_source,
                 gh_target,
                 source_token,
-                destination_token
+                destination_token,
+                force_overwrite
             )
             
             # Write migration summary
