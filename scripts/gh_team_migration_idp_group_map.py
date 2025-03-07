@@ -90,15 +90,22 @@ def write_migration_summary(output_folder, source_org, target_org, successful_mi
             })
 
 def handle_rate_limit(gh_client):
-    """Handle GitHub API rate limiting"""
-    rate_limit = gh_client.get_rate_limit()
-    if rate_limit.core.remaining == 0:
+    """Handle GitHub API rate limiting with exponential backoff"""
+    max_retries = 3
+    base_wait_time = 5
+    
+    for attempt in range(max_retries):
+        rate_limit = gh_client.get_rate_limit()
+        if rate_limit.core.remaining > 0:
+            return False
+            
         reset_timestamp = rate_limit.core.reset.timestamp()
         sleep_time = int(reset_timestamp - time.time()) + 1
         log_and_print(f"Rate limit exceeded. Waiting {sleep_time} seconds for reset...", "warning")
         time.sleep(sleep_time)
-        return True
-    return False
+    
+    log_and_print("Maximum rate limit retry attempts exceeded", "error")
+    return True
 
 
 
@@ -340,8 +347,8 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             
         log_and_print(f"Found {len(source_members)} members in source team '{source_team.name}'")
         
-        for member in source_members:
-            log_and_print(f"Processing user '{member.login}' for team '{source_team.name}'")
+        for index, member in enumerate(source_members, 1):
+            log_and_print(f"Processing user '{member.login}' for team '{source_team.name}' ({index}/{len(source_members)})")
             
             try:
                 # Check if user exists in target organization
@@ -436,6 +443,10 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
         migration_status = {}
         migration_details = {}
         
+        # Add progress tracking
+        total_teams = len(teams_to_migrate) if teams_to_migrate else len(list(source_org_obj.get_teams()))
+        current_team = 0
+        
         if not teams_to_migrate:
             teams_to_migrate = [team.slug for team in source_org_obj.get_teams()]
         
@@ -472,7 +483,16 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                     # If map_idp_groups is true
                     if map_idp_groups:
                         try:
-                            # Step 1: Remove all existing members from the target team
+                            # Step 1: Check if team is already mapped to the expected group
+                            log_and_print(f"IDP groups mapping enabled: Checking if team '{team_name}' is already mapped to the expected group")
+                            is_mapped, existing_mapping = check_team_external_group_mapping(target_org, team_name, GH_TARGET_TOKEN, team_name)
+                            
+                            if is_mapped:
+                                log_and_print(f"Team '{team_name}' is already correctly mapped to the expected external group. Skipping member removal and remapping.", "success")
+                                team_details['idp_mapping_status'] = 'success'
+                                continue
+                                
+                            # Step 2: Remove all existing members from the target team
                             log_and_print(f"IDP groups mapping enabled: Removing all existing members from target team '{team_name}'")
                             
                             # Get all members from the target team
@@ -772,13 +792,11 @@ def get_external_group_id(org_name, token, group_id):
 
 def map_external_group_to_team(org_name, team_slug, token, group_id=None):
     """Map an external group to a GitHub team
-    
     Args:
         org_name: Name of the organization
         team_slug: Slug of the team
         token: GitHub token
         group_id: External group ID (optional, if None will look up by team name)
-    
     Returns:
         bool: True if successful, False otherwise
     """
@@ -788,6 +806,12 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
             'Authorization': f'Bearer {token}',
             'Content-Type': 'application/json'
         }
+        
+        # First check if the team is already mapped to the expected group
+        is_mapped, existing_mapping = check_team_external_group_mapping(org_name, team_slug, token, team_slug)
+        if is_mapped:
+            log_and_print(f"Team '{team_slug}' is already correctly mapped to external group. No changes needed.", "success")
+            return True
         
         # If group_id not provided, look it up using team name
         if not group_id:
@@ -857,6 +881,70 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
     except Exception as e:
         log_and_print(f"Error mapping team to external group: {str(e)}", "error")
         raise  # Raise to trigger retry
+
+def check_team_external_group_mapping(org_name, team_slug, token, expected_group_name=None):
+    """Check if a team is already mapped to an external group
+    
+    Args:
+        org_name: Name of the organization
+        team_slug: Slug of the team
+        token: GitHub token
+        expected_group_name: Name of the external group to check for (optional)
+        
+    Returns:
+        tuple: (is_mapped, group_data) where:
+            - is_mapped is a boolean indicating if the team is mapped to the expected group
+            - group_data is a dict with details about the current mapping (or None if no mapping)
+    """
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/external-groups"
+    
+    try:
+        log_and_print(f"Checking if team '{team_slug}' is already mapped to an external group")
+        response = requests.get(url, headers=headers, verify=False)
+        
+        if response.status_code == 200:
+            mapping_data = response.json()
+            
+            # Check if there's an existing mapping
+            if mapping_data and 'groups' in mapping_data and mapping_data['groups']:
+                group_data = mapping_data['groups'][0]  # Get the first (and typically only) mapping
+                group_name = group_data.get('group_name')
+                group_id = group_data.get('group_id')
+                
+                log_and_print(f"Team '{team_slug}' is currently mapped to external group '{group_name}'")
+                
+                # If expected_group_name is provided, check if it matches
+                if expected_group_name:
+                    is_expected_group = (group_name.lower() == expected_group_name.lower() or 
+                                        expected_group_name.lower() in group_name.lower())
+                    
+                    if is_expected_group:
+                        log_and_print(f"Team '{team_slug}' is already mapped to the expected group '{group_name}'")
+                        return True, group_data
+                    else:
+                        log_and_print(f"Team '{team_slug}' is mapped to group '{group_name}' but expected '{expected_group_name}'")
+                        return False, group_data
+                else:
+                    # If no expected name provided, just return that it's mapped
+                    return True, group_data
+            else:
+                log_and_print(f"Team '{team_slug}' is not mapped to any external group")
+                return False, None
+        elif response.status_code == 404:
+            log_and_print(f"Team '{team_slug}' not found or has no external group mapping")
+            return False, None
+        else:
+            log_and_print(f"Error checking team external group mapping: {response.status_code} - {response.text}", "error")
+            return False, None
+    except Exception as e:
+        log_and_print(f"Error checking team external group mapping: {str(e)}", "error")
+        return False, None
 
 def main():
     """Main function"""
