@@ -436,6 +436,58 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             'member_details': member_details + [f"Error: {str(e)}"]
         }
 
+def check_external_idp_group_exists(org_name, idp_group_name, token, display_name=None):
+    """Check if an external IDP group with the given name exists
+    
+    Args:
+        org_name: Name of the organization
+        idp_group_name: Name of the IDP group to check
+        token: GitHub token
+        display_name: Optional display name to check (defaults to idp_group_name)
+    
+    Returns:
+        bool: True if the group exists, False otherwise
+    """
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    # If display_name is not provided, use the idp_group_name
+    search_name = display_name or idp_group_name
+    
+    # Build URL to search for external groups
+    url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups?display_name={search_name}"
+    
+    try:
+        log_and_print(f"Checking if external IDP group '{search_name}' exists in organization '{org_name}'")
+        response = requests.get(url, headers=headers, verify=False)
+        
+        if response.status_code == 200:
+            groups = response.json().get('groups', [])
+            
+            # Check if any group matches the search name
+            matching_groups = [
+                group for group in groups 
+                if group['group_name'].lower() == search_name.lower() or 
+                   search_name.lower() in group['group_name'].lower()
+            ]
+            
+            if matching_groups:
+                group_name = matching_groups[0]['group_name']
+                log_and_print(f"Found matching external IDP group: '{group_name}'", "success")
+                return True
+            else:
+                log_and_print(f"No matching external IDP group found for '{search_name}'", "warning")
+                return False
+        else:
+            log_and_print(f"Failed to check external IDP groups: {response.status_code} - {response.text}", "error")
+            return False
+    except Exception as e:
+        log_and_print(f"Error checking external IDP group: {str(e)}", "error")
+        return False
+
 def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate=None, migrate_users=False, map_idp_groups=False, migrate_parent_child=False):
     """Migrate teams from source to target organization"""
     try:
@@ -450,7 +502,6 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
         if not teams_to_migrate:
             teams_to_migrate = [team.slug for team in source_org_obj.get_teams()]
         
-        # log_and_print(f"Teams to migrate: {', '.join(teams_to_migrate)}")
         # First pass: Create all teams
         for team_name in teams_to_migrate:
             try:
@@ -469,6 +520,19 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                     'idp_mapping_status': 'not_attempted'
                 }
                 
+                # Check if idp group exists before proceeding with team creation
+                idp_group_exists = False
+                if map_idp_groups:
+                    log_and_print(f"Checking if idp group name '{team_name}' exists in the org '{target_org}'")
+                    idp_group_exists = check_external_idp_group_exists(target_org, team_name, GH_TARGET_TOKEN, team_name)
+                    
+                    if not idp_group_exists:
+                        log_and_print(f"IDP group '{team_name}' does not exist in organization '{target_org}'. Skipping team creation.", "warning")
+                        migration_status[team_name] = "skipped"
+                        team_details['idp_mapping_status'] = 'group_not_found'
+                        migration_details[team_name] = team_details
+                        continue
+
                 # Create or update team in target organization
                 target_team = create_or_update_team(
                     gh_target,
@@ -483,17 +547,17 @@ def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, t
                     # If map_idp_groups is true
                     if map_idp_groups:
                         try:
-                            # Step 1: Check if team is already mapped to the expected group
-                            log_and_print(f"IDP groups mapping enabled: Checking if team '{team_name}' is already mapped to the expected group")
-                            is_mapped, existing_mapping = check_team_external_group_mapping(target_org, team_name, GH_TARGET_TOKEN, team_name)
+                            # # Step 1: Check if team is already mapped to the expected group
+                            # log_and_print(f"IDP groups mapping enabled: Checking if team '{team_name}' is already mapped to the expected group")
+                            # is_mapped, existing_mapping = check_team_external_group_mapping(target_org, team_name, GH_TARGET_TOKEN, team_name)
                             
-                            if is_mapped:
-                                log_and_print(f"Team '{team_name}' is already correctly mapped to the expected external group. Skipping member removal and remapping.", "success")
-                                team_details['idp_mapping_status'] = 'success'
-                                continue
+                            # if is_mapped:
+                            #     log_and_print(f"Team '{team_name}' is already correctly mapped to the expected external group. Skipping member removal and remapping.", "success")
+                            #     team_details['idp_mapping_status'] = 'success'
+                            #     continue
                                 
                             # Step 2: Remove all existing members from the target team
-                            log_and_print(f"IDP groups mapping enabled: Removing all existing members from target team '{team_name}'")
+                            log_and_print(f"IDP group exist for mapping: Removing all existing members from target team '{team_name}'")
                             
                             # Get all members from the target team
                             target_members = list(target_team.get_members())
@@ -830,9 +894,6 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
                 
             # Find the best matching group by name
             matching_group = next((g for g in groups if g['group_name'].lower() == team_slug.lower()), None)
-            if not matching_group:
-                # Try partial match
-                matching_group = next((g for g in groups if team_slug.lower() in g['group_name'].lower()), None)
             
             if not matching_group:
                 log_and_print(f"No matching external group found for team '{team_slug}'", "warning")

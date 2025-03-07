@@ -34,6 +34,23 @@ from github import Github
 from github import Auth
 from github.GithubException import GithubException
 
+# Global variables for tokens
+SOURCE_TOKEN = None
+TARGET_TOKEN = None
+
+# Global variables for SSL verification
+SOURCE_VERIFY_SSL = False
+TARGET_VERIFY_SSL = False
+
+# Global variables for API URLs
+GH_SOURCE_BASE_URL = "https://github.com"
+GH_SOURCE_BASE_API_URL = "https://api.github.com"
+GH_TARGET_BASE_URL = "https://github.com"
+GH_TARGET_BASE_API_URL = "https://api.github.com"
+
+# Repository input file delimiter
+INPUT_FILE_DELIMITER = "::"
+
 # Disable InsecureRequestWarning messages
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # Suppress all warnings
@@ -308,8 +325,8 @@ def migrate_assets(source_release, target_release):
                 
                 # Try curl first for specific file types on Windows
                 if use_curl_first and os.name == 'nt':
-                    github_token = os.environ.get("TARGET_GH_TOKEN")
-                    if github_token:
+                    # Use the global TARGET_TOKEN variable instead of environment variable
+                    if TARGET_TOKEN:
                         log_and_print(f"...Using curl as primary upload method for {asset.name}")
                         
                         # Define content types appropriate for the file
@@ -341,7 +358,7 @@ def migrate_assets(source_release, target_release):
                                 curl_args = [
                                     "curl", 
                                     "-X", "POST",
-                                    "-H", f"Authorization: token {github_token}",
+                                    "-H", f"Authorization: token {TARGET_TOKEN}",
                                     "-H", f"Content-Type: {curl_content_type}",
                                     "-H", "Accept: application/vnd.github.v3+json",
                                     "--data-binary", f"@{temp_file_path}",
@@ -654,12 +671,14 @@ def main():
         os.remove(migration_summary_file_path)
     
     # Retrieve GitHub tokens from the specified environment variables
-    source_token = os.getenv(args.source_token_env)
-    if not source_token:
+    # and set them as global variables
+    global SOURCE_TOKEN, TARGET_TOKEN
+    SOURCE_TOKEN = os.getenv(args.source_token_env)
+    if not SOURCE_TOKEN:
         raise ValueError(f"Environment variable '{args.source_token_env}' not set or empty")
     
-    destination_token = os.getenv(args.target_token_env)
-    if not destination_token:
+    TARGET_TOKEN = os.getenv(args.target_token_env)
+    if not TARGET_TOKEN:
         raise ValueError(f"Environment variable '{args.target_token_env}' not set or empty")
     
     # Set SSL verification based on certificate paths
@@ -671,8 +690,8 @@ def main():
         # Suppress all warnings during GitHub client initialization
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            gh_source = Github(base_url=f"{GH_SOURCE_BASE_API_URL}", auth=Auth.Token(str(source_token)), verify=SOURCE_VERIFY_SSL)
-            gh_target = Github(base_url=f"{GH_TARGET_BASE_API_URL}", auth=Auth.Token(str(destination_token)), verify=TARGET_VERIFY_SSL)
+            gh_source = Github(base_url=f"{GH_SOURCE_BASE_API_URL}", auth=Auth.Token(str(SOURCE_TOKEN)), verify=SOURCE_VERIFY_SSL)
+            gh_target = Github(base_url=f"{GH_TARGET_BASE_API_URL}", auth=Auth.Token(str(TARGET_TOKEN)), verify=TARGET_VERIFY_SSL)
     except Exception as e:
         log_and_print(f"Error initializing GitHub clients: {str(e)}", "error")
         raise
@@ -714,8 +733,8 @@ def main():
                 target_org_repo_name,
                 gh_source,
                 gh_target,
-                source_token,
-                destination_token,
+                SOURCE_TOKEN,  # Use the global variable
+                TARGET_TOKEN,  # Use the global variable
                 force_overwrite
             )
             
@@ -748,22 +767,4 @@ def main():
 
 
 if __name__ == "__main__":
-    # Source GH Base GitHub URL
-    GH_SOURCE_BASE_URL = "https://github.com"
-    GH_SOURCE_BASE_API_URL = "https://api.github.com"
-    
-    # Target GH Base GitHub URL
-    GH_TARGET_BASE_URL = "https://github.com"
-    GH_TARGET_BASE_API_URL = "https://api.github.com"
-    
-    # Repository input file delimiter 
-    INPUT_FILE_DELIMITER = "::"
-    
-    # Get the current date and time, and format it
-    current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
-    
-    # Global variables for SSL verification
-    SOURCE_VERIFY_SSL = False
-    TARGET_VERIFY_SSL = False
-    
     main()
