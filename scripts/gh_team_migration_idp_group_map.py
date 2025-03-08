@@ -4,12 +4,17 @@ import datetime
 import argparse
 import logging
 import time
+import json  # Added missing import
 from github import Github
 from github import Auth
 from github.GithubException import GithubException, RateLimitExceededException, UnknownObjectException
 import re
 import sys
 import requests
+import urllib3
+
+# Suppress insecure request warnings since we sometimes need to use verify=False
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # GitHub API base URLs
 GH_SOURCE_BASE_API_URL = "https://api.github.com"
@@ -19,7 +24,25 @@ GH_TARGET_BASE_API_URL = "https://api.github.com"
 GH_SOURCE_TOKEN = None
 GH_TARGET_TOKEN = None
 
-# Constants for API interactions
+# Global verification settings
+GH_SOURCE_VERIFY = True
+GH_TARGET_VERIFY = True
+
+# Helper function for requests with proper verification handling
+def make_github_request(method, url, headers=None, json_data=None, is_source=False):
+    """ Make a request to GitHub API with proper verification handling """
+    verify = GH_SOURCE_VERIFY if is_source else GH_TARGET_VERIFY
+    
+    if method.lower() == 'get':
+        return requests.get(url, headers=headers, verify=verify)
+    elif method.lower() == 'post':
+        return requests.post(url, headers=headers, json=json_data, verify=verify)
+    elif method.lower() == 'patch':
+        return requests.patch(url, headers=headers, json=json_data, verify=verify)
+    elif method.lower() == 'delete':
+        return requests.delete(url, headers=headers, verify=verify)
+    else:
+        raise ValueError(f"Unsupported HTTP method: {method}")
 
 def log_and_print(message, log_level='info'):
     """Write to log file and print to console with appropriate formatting"""
@@ -50,7 +73,6 @@ def log_and_print(message, log_level='info'):
 
 def write_migration_summary(output_folder, source_org, target_org, successful_migrations, failed_migrations, migration_details):
     """Write migration status to CSV file with detailed information
-    
     Args:
         output_folder: Path to output folder
         source_org: Source organization name
@@ -89,85 +111,6 @@ def write_migration_summary(output_folder, source_org, target_org, successful_mi
                 'idp_mapping_status': details.get('idp_mapping_status', 'not_attempted')
             })
 
-def handle_rate_limit(gh_client):
-    """Handle GitHub API rate limiting with exponential backoff"""
-    max_retries = 3
-    base_wait_time = 5
-    
-    for attempt in range(max_retries):
-        rate_limit = gh_client.get_rate_limit()
-        if rate_limit.core.remaining > 0:
-            return False
-            
-        reset_timestamp = rate_limit.core.reset.timestamp()
-        sleep_time = int(reset_timestamp - time.time()) + 1
-        log_and_print(f"Rate limit exceeded. Waiting {sleep_time} seconds for reset...", "warning")
-        time.sleep(sleep_time)
-    
-    log_and_print("Maximum rate limit retry attempts exceeded", "error")
-    return True
-
-
-
-def get_team_members(team):
-    """Get all members of a team with their roles"""
-    members = []
-    rate_limited = True
-    max_attempts = 2  # Prevent deep recursion
-    attempt = 0
-    
-    while rate_limited and attempt < max_attempts:
-        attempt += 1
-        try:
-            # Get members with role='member'
-            for member in team.get_members(role='member'):
-                if hasattr(member, 'login') and member.login:
-                    members.append((member.login.strip(), "member"))
-                
-            # Get maintainers with role='maintainer'
-            for member in team.get_members(role='maintainer'):
-                if hasattr(member, 'login') and member.login:
-                    members.append((member.login.strip(), "maintainer"))
-                
-            rate_limited = False  # Success, exit the loop
-        except RateLimitExceededException:
-            log_and_print(f"Rate limit exceeded when getting members for team {team.name}, waiting for reset", "warning")
-            handle_rate_limit(team._requester._Requester__connection.rate_limiting)
-            # Will retry in the next loop iteration
-        except Exception as e:
-            log_and_print(f"Error getting members for team {team.name}: {str(e)}", "error")
-            return []  # Return empty on other exceptions
-    
-    return members
-
-def get_team_member_role(team, username):
-    """Get the current role of a team member"""
-    try:
-        membership = team.get_team_membership(username)
-        return membership.role if membership else None
-    except GithubException:
-        return None
-
-def add_team_membership(team, gh_client, username, role):
-    """Add a user to a team with the specified role"""
-    try:
-        # Get the user object
-        user = gh_client.get_user(username)
-        if not user:
-            return False
-            
-        # The PyGithub library expects 'maintainer' or 'member' as role
-        role = role.lower()
-        if role not in ['maintainer', 'member']:
-            role = 'member'  # Default to member if role is not recognized
-            
-        team.add_membership(user, role=role)
-        return True
-    except GithubException as e:
-        raise e
-    except Exception as e:
-        raise e
-
 def validate_user(gh_client, username):
     """Validate that a user exists on GitHub"""
     try:
@@ -179,29 +122,6 @@ def validate_user(gh_client, username):
     except Exception as e:
         log_and_print(f"Error validating user '{username}': {str(e)}", "error")
         return None
-
-def is_org_owner(gh_client, org_name, username):
-    """Check if a user is an owner of the organization"""
-    rate_limited = True
-    max_attempts = 2  # Prevent deep recursion
-    attempt = 0
-    
-    while rate_limited and attempt < max_attempts:
-        attempt += 1
-        try:
-            org = gh_client.get_organization(org_name)
-            result = any(member.login == username for member in org.get_members(role='admin'))
-            rate_limited = False  # Success, exit the loop
-            return result
-        except RateLimitExceededException:
-            log_and_print(f"Rate limit exceeded when checking if '{username}' is org owner, waiting for reset", "warning")
-            handle_rate_limit(gh_client)
-            # Will retry in the next loop iteration
-        except Exception as e:
-            log_and_print(f"Error checking owner status for '{username}': {str(e)}", "error")
-            return False
-    
-    return False  # Return false if we exhausted our attempts
 
 def user_exists_in_org(gh_client, org_name, username):
     """Check if a user exists in the organization"""
@@ -232,7 +152,7 @@ def user_exists_in_org(gh_client, org_name, username):
                 return False
         except RateLimitExceededException:
             log_and_print(f"Rate limit exceeded when checking if '{username}' is in org, waiting for reset", "warning")
-            handle_rate_limit(gh_client)
+            smart_rate_limit_handler(gh_client)
             # Will retry in the next loop iteration
         except Exception as e:
             log_and_print(f"Error checking user existence for '{username}': {str(e)}", "error")
@@ -341,7 +261,7 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             source_members = list(source_team.get_members())
         except RateLimitExceededException:
             log_and_print(f"Rate limit exceeded when getting members for team '{source_team.name}'. Waiting for reset...", "warning")
-            handle_rate_limit(source_team._requester._Requester__connection.rate_limiting)
+            smart_rate_limit_handler(source_team._requester._Requester__connection.rate_limiting)
             # Try again after waiting
             source_members = list(source_team.get_members())
             
@@ -368,7 +288,7 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                     role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
                 except RateLimitExceededException:
                     log_and_print(f"Rate limit exceeded when checking role for '{member.login}'. Waiting for reset...", "warning")
-                    handle_rate_limit(source_team._requester._Requester__connection.rate_limiting)
+                    smart_rate_limit_handler(source_team._requester._Requester__connection.rate_limiting)
                     # Try again after waiting
                     role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
                 
@@ -378,7 +298,7 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                     target_team.add_membership(member, role=role)
                 except RateLimitExceededException:
                     log_and_print(f"Rate limit exceeded when adding '{member.login}'. Waiting for reset...", "warning")
-                    handle_rate_limit(target_team._requester._Requester__connection.rate_limiting)
+                    smart_rate_limit_handler(target_team._requester._Requester__connection.rate_limiting)
                     # Try again after waiting
                     target_team.add_membership(member, role=role)
                 
@@ -438,13 +358,11 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
 
 def check_external_idp_group_exists(org_name, idp_group_name, token, display_name=None):
     """Check if an external IDP group with the given name exists
-    
     Args:
         org_name: Name of the organization
         idp_group_name: Name of the IDP group to check
         token: GitHub token
         display_name: Optional display name to check (defaults to idp_group_name)
-    
     Returns:
         bool: True if the group exists, False otherwise
     """
@@ -460,221 +378,78 @@ def check_external_idp_group_exists(org_name, idp_group_name, token, display_nam
     # Build URL to search for external groups
     url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups?display_name={search_name}"
     
-    try:
-        log_and_print(f"Checking if external IDP group '{search_name}' exists in organization '{org_name}'")
-        response = requests.get(url, headers=headers, verify=False)
-        
-        if response.status_code == 200:
-            groups = response.json().get('groups', [])
+    max_retries = 3
+    retry_count = 0
+    retry_delay = 5  # Initial delay in seconds
+    
+    while retry_count <= max_retries:
+        try:
+            log_and_print(f"Checking if external IDP group '{search_name}' exists in organization '{org_name}'")
+            response = make_github_request('get', url, headers=headers)
             
-            # Check if any group matches the search name
-            matching_groups = [
-                group for group in groups 
-                if group['group_name'].lower() == search_name.lower() or 
-                   search_name.lower() in group['group_name'].lower()
-            ]
-            
-            if matching_groups:
-                group_name = matching_groups[0]['group_name']
-                log_and_print(f"Found matching external IDP group: '{group_name}'", "success")
-                return True
-            else:
-                log_and_print(f"No matching external IDP group found for '{search_name}'", "warning")
-                return False
-        else:
-            log_and_print(f"Failed to check external IDP groups: {response.status_code} - {response.text}", "error")
-            return False
-    except Exception as e:
-        log_and_print(f"Error checking external IDP group: {str(e)}", "error")
-        return False
-
-def migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate=None, migrate_users=False, map_idp_groups=False, migrate_parent_child=False):
-    """Migrate teams from source to target organization"""
-    try:
-        source_org_obj = gh_source.get_organization(source_org)
-        migration_status = {}
-        migration_details = {}
-        
-        # Add progress tracking
-        total_teams = len(teams_to_migrate) if teams_to_migrate else len(list(source_org_obj.get_teams()))
-        current_team = 0
-        
-        if not teams_to_migrate:
-            teams_to_migrate = [team.slug for team in source_org_obj.get_teams()]
-        
-        # First pass: Create all teams
-        for team_name in teams_to_migrate:
-            try:
-                source_team = source_org_obj.get_team_by_slug(team_name)
-                log_and_print(f"Processing team: {team_name}")
+            if (response.status_code == 200) or (response.status_code == 201):
+                groups = response.json().get('groups', [])
                 
-                # Initialize team details
-                team_details = {
-                    'description': source_team.description or '',
-                    'privacy': source_team.privacy,
-                    'total_members': 0,
-                    'members_migrated': 0,
-                    'members_failed': 0,
-                    'member_details': [],
-                    'idp_group_name': team_name,
-                    'idp_mapping_status': 'not_attempted'
-                }
+                # Check if any group matches the search name
+                matching_groups = [
+                    group for group in groups 
+                    if group['group_name'].lower() == search_name.lower() or 
+                       search_name.lower() in group['group_name'].lower()
+                ]
                 
-                # Check if idp group exists before proceeding with team creation
-                idp_group_exists = False
-                if map_idp_groups:
-                    log_and_print(f"Checking if idp group name '{team_name}' exists in the org '{target_org}'")
-                    idp_group_exists = check_external_idp_group_exists(target_org, team_name, GH_TARGET_TOKEN, team_name)
-                    
-                    if not idp_group_exists:
-                        log_and_print(f"IDP group '{team_name}' does not exist in organization '{target_org}'. Skipping team creation.", "warning")
-                        migration_status[team_name] = "skipped"
-                        team_details['idp_mapping_status'] = 'group_not_found'
-                        migration_details[team_name] = team_details
-                        continue
-
-                # Create or update team in target organization
-                target_team = create_or_update_team(
-                    gh_target,
-                    target_org,
-                    team_name,
-                    source_team.description or "",
-                    source_team.privacy
-                )
-                
-                if target_team:
-                    # Update IDP mapping status
-                    # If map_idp_groups is true
-                    if map_idp_groups:
-                        try:
-                            # # Step 1: Check if team is already mapped to the expected group
-                            # log_and_print(f"IDP groups mapping enabled: Checking if team '{team_name}' is already mapped to the expected group")
-                            # is_mapped, existing_mapping = check_team_external_group_mapping(target_org, team_name, GH_TARGET_TOKEN, team_name)
-                            
-                            # if is_mapped:
-                            #     log_and_print(f"Team '{team_name}' is already correctly mapped to the expected external group. Skipping member removal and remapping.", "success")
-                            #     team_details['idp_mapping_status'] = 'success'
-                            #     continue
-                                
-                            # Step 2: Remove all existing members from the target team
-                            log_and_print(f"IDP group exist for mapping: Removing all existing members from target team '{team_name}'")
-                            
-                            # Get all members from the target team
-                            target_members = list(target_team.get_members())
-                            if target_members:
-                                member_usernames = [member.login for member in target_members]
-                                
-                                # Remove all members from the target team
-                                success_count, failed_count, details = remove_users_from_team(
-                                    target_org, team_name, GH_TARGET_TOKEN, member_usernames)
-                                
-                                log_and_print(f"Removed {success_count} members from team '{team_name}', {failed_count} failed")
-                                if failed_count > 0:
-                                    log_and_print(f"Failed to remove some members from team '{team_name}'.", "warning")
-                            else:
-                                log_and_print(f"No existing members found in target team '{team_name}'")
-                            
-                            # Map the team to IDP group by name
-                            log_and_print(f"Mapping team '{team_name}' to IDP group with matching name")
-                            if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN):
-                                team_details['idp_mapping_status'] = 'success'
-                                log_and_print(f"Successfully mapped team '{team_name}' to IDP group")
-                            else:
-                                team_details['idp_mapping_status'] = 'failed'
-                                log_and_print(f"Failed to map team '{team_name}' to IDP group")
-                        except Exception as e:
-                            log_and_print(f"Error setting up IDP mapping for team '{team_name}': {str(e)}", "error")
-                            team_details['idp_mapping_status'] = 'failed'
-                    
-                    # Migrate team members if flag is set and IDP groups are not mapped
-                    # (since IDP will handle membership if mapping is enabled)
-                    if migrate_users and not map_idp_groups:
-                        # Proceed with member migration
-                        member_results = migrate_team_members(source_team, target_team, gh_target, target_org)
-                        migration_status[team_name] = "success" if member_results['success'] else "partial_success"
-                        
-                        # Update team details with member migration results
-                        team_details.update({
-                            'total_members': member_results['total_members'],
-                            'members_migrated': member_results['members_migrated'],
-                            'members_failed': member_results['members_failed'],
-                            'member_details': member_results['member_details']
-                        })
-                    else:
-                        migration_status[team_name] = "success"
-                        log_and_print(f"Skipping user migration for team '{team_name}' (--migrate-users not specified)")
+                if matching_groups:
+                    group_name = matching_groups[0]['group_name']
+                    log_and_print(f"Found matching external IDP group: '{group_name}'", "success")
+                    return True
                 else:
-                    migration_status[team_name] = "failed"
-                    if map_idp_groups:
-                        team_details['idp_mapping_status'] = 'failed'
+                    log_and_print(f"No matching external IDP group found for '{search_name}'", "warning")
+                    return False
+            elif response.status_code == 403 and "rate limit exceeded" in response.text.lower():
+                retry_count += 1
                 
-                migration_details[team_name] = team_details
-                    
-            except Exception as e:
-                log_and_print(f"Error processing team '{team_name}': {str(e)}", "error")
-                migration_status[team_name] = "failed"
-                migration_details[team_name] = {
-                    'description': '',
-                    'privacy': '',
-                    'total_members': 0,
-                    'members_migrated': 0,
-                    'members_failed': 0,
-                    'member_details': [f"Error: {str(e)}"],
-                    'idp_group_name': team_name,
-                    'idp_mapping_status': 'failed' if map_idp_groups else 'not_attempted'
-                }
-        
-        # Second pass: Set up parent-child relationships
-        if migrate_parent_child:
-            log_and_print("Setting up parent-child relationships")
-            for team_name in teams_to_migrate:
-                try:
-                    source_team = source_org_obj.get_team_by_slug(team_name)
-                    target_team = get_team_by_name(gh_target, target_org, team_name)
-                    
-                    # Get parent team from source
-                    parent = source_team.parent
-                    if parent:
-                        parent_name = parent.slug
-                        
-                        # Find parent team in target org
-                        target_parent = get_team_by_name(gh_target, target_org, parent_name)
-                        if target_parent:
-                            log_and_print(f"Setting parent team '{target_parent.name}' for team '{target_team.name}'")
-                            set_team_parent(gh_target, target_org, target_team, target_parent)
-                        else:
-                            log_and_print(f"Parent team '{parent_name}' not found in target organization", "warning")
+                # Try to get reset time from headers
+                reset_timestamp = None
+                if 'x-ratelimit-reset' in response.headers:
+                    reset_timestamp = int(response.headers['x-ratelimit-reset'])
+                    wait_time = max(1, reset_timestamp - int(time.time()) + 1)
+                else:
+                    # Extract timestamp from error response if possible
+                    match = re.search(r'timestamp (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', response.text)
+                    if match:
+                        try:
+                            reset_time = datetime.datetime.strptime(match.group(1), '%Y-%m-%d %H:%M:%S')
+                            wait_time = max(1, int((reset_time - datetime.datetime.utcnow()).total_seconds()) + 1)
+                        except:
+                            # Use exponential backoff if timestamp parsing fails
+                            wait_time = retry_delay * (2 ** (retry_count - 1))
+                    else:
+                        # Use exponential backoff
+                        wait_time = retry_delay * (2 ** (retry_count - 1))
                 
-                except Exception as e:
-                    log_and_print(f"Error processing parent team for '{team_name}': {str(e)}", "error")
+                if retry_count <= max_retries:
+                    log_and_print(f"Rate limit exceeded. Attempt {retry_count}/{max_retries}. Waiting {wait_time} seconds before retry...", "warning")
+                    time.sleep(wait_time)
                     continue
-        else:
-            log_and_print("Skipping parent-child relationship migration (--migrate-parent-child not specified)")
-        
-        successful_migrations = [team for team, status in migration_status.items() if status == "success"]
-        failed_migrations = [team for team, status in migration_status.items() if status != "success"]
-        
-        write_migration_summary(
-            output_folder,
-            source_org,
-            target_org,
-            successful_migrations,
-            failed_migrations,
-            migration_details
-        )
-        
-        return all(status == "success" for status in migration_status.values())
+                else:
+                    log_and_print(f"Maximum retries reached. Rate limit still exceeded.", "error")
+                    return False
+            else:
+                log_and_print(f"Failed to check external IDP groups: {response.status_code} - {response.text}", "error")
+                return False
+                
+        except Exception as e:
+            log_and_print(f"Error checking external IDP group: {str(e)}", "error")
             
-    except RateLimitExceededException as e:
-        log_and_print(f"Rate limit exceeded during team migration: {str(e)}", "error")
-        log_and_print("Waiting for rate limit reset before continuing...")
-        # Wait for rate limit reset
-        handle_rate_limit(gh_source)
-        # Continue from where we left off
-        return migrate_teams(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate, migrate_users, map_idp_groups, migrate_parent_child)
-    except Exception as e:
-        log_and_print(f"Error during team migration: {str(e)}", "error")
-        return {}
+            # Only retry on connection errors, not other exceptions
+            if isinstance(e, requests.exceptions.RequestException) and retry_count < max_retries:
+                retry_count += 1
+                wait_time = retry_delay * (2 ** (retry_count - 1))
+                log_and_print(f"Connection error. Attempt {retry_count}/{max_retries}. Retrying in {wait_time} seconds...", "warning")
+                time.sleep(wait_time)
+            else:
+                return False
+    
+    return False
 
 def setup_logging(output_folder):
     """Setup logging"""
@@ -706,48 +481,6 @@ def parse_args():
     parser.add_argument('--migrate-parent-child', action='store_true', help='Migrate parent-child relationships between teams (default: False)')
     
     return parser.parse_args()
-
-def create_team_direct(org_name, token, team_name, description="", privacy="closed"):
-    """Create a new team in the specified organization using direct API call
-    
-    Args:
-        org_name: Name of the organization
-        token: GitHub token
-        team_name: Name of the team to create
-        description: Team description
-        privacy: Team privacy setting ('secret', 'closed', or 'visible')
-    
-    Returns:
-        dict: Team data if successful, None otherwise
-    """
-    headers = {
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json'
-    }
-    
-    create_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/teams"
-    data = {
-        'name': team_name,
-        'description': description,
-        'privacy': privacy,
-        'notification_setting': 'notifications_enabled'
-    }
-    
-    try:
-        log_and_print(f"Creating team '{team_name}' in organization '{org_name}'")
-        response = requests.post(create_url, headers=headers, json=data, verify=False)
-        
-        if response.status_code == 201:
-            team_data = response.json()
-            log_and_print(f"Successfully created team '{team_name}' with ID {team_data.get('id')}", "success")
-            return team_data
-        else:
-            log_and_print(f"Failed to create team: {response.status_code} - {response.text}", "error")
-            return None
-    except Exception as e:
-        log_and_print(f"Error creating team: {str(e)}", "error")
-        return None
 
 def remove_users_from_team(org_name, team_slug, token, users):
     """Remove users from a team
@@ -785,7 +518,7 @@ def remove_users_from_team(org_name, team_slug, token, users):
             
             try:
                 log_and_print(f"Removing user '{username}' from team '{team_slug}'")
-                response = requests.delete(remove_url, headers=headers, verify=False)
+                response = make_github_request('delete', remove_url, headers=headers)
                 
                 if response.status_code in [204, 404]:  # 204: Success, 404: User not in team
                     success_count += 1
@@ -841,7 +574,7 @@ def get_external_group_id(org_name, token, group_id):
     
     try:
         log_and_print(f"Fetching external group with ID '{group_id}' for organization '{org_name}'")
-        response = requests.get(url, headers=headers, verify=False)
+        response = make_github_request('get', url, headers=headers, is_source=True)
         
         if response.status_code == 200:
             group_data = response.json()
@@ -874,14 +607,15 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
         # First check if the team is already mapped to the expected group
         is_mapped, existing_mapping = check_team_external_group_mapping(org_name, team_slug, token, team_slug)
         if is_mapped:
-            log_and_print(f"Team '{team_slug}' is already correctly mapped to external group. No changes needed.", "success")
+            log_and_print(f"Team '{team_slug}' is already correctly mapped to external group.  No changes needed.", "warning")
+            log_and_print(f"Existing mapping group data '{existing_mapping}' ")
             return True
         
         # If group_id not provided, look it up using team name
         if not group_id:
             log_and_print(f"Looking up external group ID for team '{team_slug}'")
             external_groups_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups?display_name={team_slug}"
-            response = requests.get(external_groups_url, headers=headers, verify=False)
+            response = make_github_request('get', external_groups_url, headers=headers)
             
             if response.status_code != 200:
                 log_and_print(f"Failed to get external groups by display name: {response.status_code} - {response.text}", "error")
@@ -917,7 +651,7 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
         }
         
         log_and_print(f"Mapping team '{team_slug}' to external group '{group_name}' with ID '{group_id}'")
-        response = requests.patch(url, headers=headers, json=data, verify=False)
+        response = make_github_request('patch', url, headers=headers, json_data=data)
         
         if response.status_code in [200, 201]:
             log_and_print(f"Successfully mapped team '{team_slug}' to external group '{group_name}'", "success")
@@ -967,7 +701,7 @@ def check_team_external_group_mapping(org_name, team_slug, token, expected_group
     
     try:
         log_and_print(f"Checking if team '{team_slug}' is already mapped to an external group")
-        response = requests.get(url, headers=headers, verify=False)
+        response = make_github_request('get', url, headers=headers)
         
         if response.status_code == 200:
             mapping_data = response.json()
@@ -1007,6 +741,390 @@ def check_team_external_group_mapping(org_name, team_slug, token, expected_group
         log_and_print(f"Error checking team external group mapping: {str(e)}", "error")
         return False, None
 
+# function to use smart rate handling and implement its core functionality
+def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output_folder, teams_to_migrate=None, migrate_users=False, map_idp_groups=False, migrate_parent_child=False):
+    """Optimized version of team migration that minimizes API calls"""
+    
+    # Cache for API responses
+    team_cache = {}
+    idp_group_cache = {}
+    parent_child_relationships = []
+    migration_status = {}
+    migration_details = {}
+    
+    # Pre-fetch all teams in one API call
+    if not team_cache:
+        try:
+            log_and_print(f"Pre-fetching all teams from source organization...")
+            source_org_obj = gh_source.get_organization(source_org)
+            
+            # Smart rate limit check before expensive operation
+            if smart_rate_limit_handler(gh_source):
+                log_and_print("Rate limit reached during team fetch, waiting before continuing...")
+            
+            all_source_teams = list(source_org_obj.get_teams())
+            
+            # Cache all teams by slug
+            for team in all_source_teams:
+                team_cache[team.slug] = {
+                    'name': team.name,
+                    'description': team.description or '',
+                    'privacy': team.privacy,
+                    'parent': team.parent.slug if team.parent else None
+                }
+                
+                # Track parent-child relationships if needed
+                if migrate_parent_child and team.parent:
+                    parent_child_relationships.append((team.slug, team.parent.slug))
+            
+            log_and_print(f"Found {len(all_source_teams)} teams in source organization")
+            
+        except RateLimitExceededException:
+            log_and_print("Rate limit reached during initial team fetch. Waiting for reset...", "error")
+            smart_rate_limit_handler(gh_source)
+            # Retry recursive call should continue from where we left off
+            return migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output_folder, 
+                                         teams_to_migrate, migrate_users, map_idp_groups, migrate_parent_child)
+    
+    # If mapping to IDP groups, pre-cache all available groups
+    if map_idp_groups and not idp_group_cache:
+        try:
+            log_and_print("Pre-fetching all available IDP groups...")
+            idp_groups = get_all_external_groups(target_org, GH_TARGET_TOKEN)
+            for group in idp_groups:
+                idp_group_cache[group['group_name'].lower()] = group
+            
+            log_and_print(f"Found {len(idp_group_cache)} external IDP groups")
+            
+        except Exception as e:
+            log_and_print(f"Error fetching IDP groups: {str(e)}", "error")
+    
+    # Determine teams to migrate
+    source_org_obj = gh_source.get_organization(source_org)
+    if not teams_to_migrate:
+        teams_to_migrate = list(team_cache.keys())
+    
+    # Optimize parent-child creation order if needed
+    if migrate_parent_child and parent_child_relationships:
+        teams_to_migrate = optimize_parent_child_migration(parent_child_relationships, team_cache)
+        log_and_print(f"Optimized team creation order for parent-child relationships")
+    
+    # Process teams in optimized order
+    total_teams = len(teams_to_migrate)
+    for index, team_name in enumerate(teams_to_migrate, 1):
+        log_and_print(f"Processing team {index}/{total_teams}: {team_name}")
+        
+        # Get team from cache or fetch directly
+        team_info = team_cache.get(team_name)
+        if not team_info:
+            try:
+                source_team = source_org_obj.get_team_by_slug(team_name)
+                team_info = {
+                    'name': source_team.name,
+                    'description': source_team.description or '',
+                    'privacy': source_team.privacy,
+                    'parent': source_team.parent.slug if source_team.parent else None
+                }
+                team_cache[team_name] = team_info
+            except Exception as e:
+                log_and_print(f"Error fetching team {team_name}: {str(e)}", "error")
+                migration_status[team_name] = "failed"
+                continue
+        
+        try:
+            # Initialize team details
+            team_details = {
+                'description': team_info['description'],
+                'privacy': team_info['privacy'],
+                'total_members': 0,
+                'members_migrated': 0,
+                'members_failed': 0,
+                'member_details': [],
+                'idp_group_name': team_name,
+                'idp_mapping_status': 'not_attempted'
+            }
+            
+            # Check if IDP group exists in cache before proceeding
+            idp_group_exists = False
+            if map_idp_groups:
+                if team_name.lower() in idp_group_cache:
+                    idp_group_exists = True
+                else:
+                    # Check directly if not in cache
+                    log_and_print(f"Checking if IDP group '{team_name}' exists in organization '{target_org}'")
+                    idp_group_exists = check_external_idp_group_exists(target_org, team_name, GH_TARGET_TOKEN)
+                
+                if not idp_group_exists:
+                    log_and_print(f"IDP group '{team_name}' not found. Skipping team creation.", "warning")
+                    migration_status[team_name] = "skipped"
+                    team_details['idp_mapping_status'] = 'group_not_found'
+                    migration_details[team_name] = team_details
+                    continue
+            
+            # Create team in target org
+            source_team = source_org_obj.get_team_by_slug(team_name)
+            target_team = create_or_update_team(
+                gh_target,
+                target_org,
+                team_name,
+                team_info['description'],
+                team_info['privacy']
+            )
+            
+            if target_team:
+                # Handle IDP mapping if requested
+                if map_idp_groups and idp_group_exists:
+                    try:
+                        # Smart rate check before removing members
+                        smart_rate_limit_handler(gh_target)
+                        
+                        # Remove existing members and map to IDP group
+                        target_team_members = []
+                        try:
+                            log_and_print(f"Getting existing members of team '{team_name}' before IDP mapping")
+                            for member in target_team.get_members():
+                                target_team_members.append(member.login)
+                        except RateLimitExceededException:
+                            log_and_print(f"Rate limit exceeded when getting members. Waiting for reset...", "warning")
+                            smart_rate_limit_handler(gh_target)
+                            # Try again after waiting
+                            for member in target_team.get_members():
+                                target_team_members.append(member.login)
+                        
+                        if target_team_members:
+                            log_and_print(f"Removing {len(target_team_members)} existing members from team '{team_name}' before IDP mapping")
+                            success_count, failed_count, details = remove_users_from_team(
+                                target_org, team_name, GH_TARGET_TOKEN, target_team_members
+                            )
+                            log_and_print(f"Removed {success_count} members, {failed_count} failed")
+                        
+                        # Now map the team to the IDP group
+                        group_id = None
+                        if team_name.lower() in idp_group_cache:
+                            group_id = idp_group_cache[team_name.lower()].get('group_id')
+                            
+                        if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN, group_id):
+                            log_and_print(f"Successfully mapped team '{team_name}' to IDP group", "success")
+                            team_details['idp_mapping_status'] = 'success'
+                        else:
+                            log_and_print(f"Failed to map team '{team_name}' to IDP group", "error")
+                            team_details['idp_mapping_status'] = 'failed'
+                            
+                    except Exception as e:
+                        log_and_print(f"Error mapping team to IDP group: {str(e)}", "error")
+                        team_details['idp_mapping_status'] = 'failed'
+                
+                # Migrate users if needed and not using IDP mapping
+                if migrate_users and not map_idp_groups:
+                    # Smart rate check before migrating members
+                    smart_rate_limit_handler(gh_target)
+                    
+                    # Migrate members with optimized approach
+                    # ...optimized member migration code...
+                    member_results = migrate_team_members(source_team, target_team, gh_target, target_org)
+                    migration_status[team_name] = "success" if member_results['success'] else "partial_success"
+                    
+                    # Update details with member results
+                    team_details.update({
+                        'total_members': member_results['total_members'],
+                        'members_migrated': member_results['members_migrated'],
+                        'members_failed': member_results['members_failed'],
+                        'member_details': member_results['member_details']
+                    })
+                else:
+                    migration_status[team_name] = "success"
+            else:
+                migration_status[team_name] = "failed"
+            
+            migration_details[team_name] = team_details
+            
+        except RateLimitExceededException:
+            log_and_print(f"Rate limit reached processing team '{team_name}'. Waiting for reset...", "error")
+            smart_rate_limit_handler(gh_target)
+            # Don't update status - we'll retry this team
+            
+            # Re-run this function to continue from where we left off
+            return migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output_folder,
+                                         teams_to_migrate[teams_to_migrate.index(team_name):], 
+                                         migrate_users, map_idp_groups, migrate_parent_child)
+                                         
+        except Exception as e:
+            log_and_print(f"Error processing team '{team_name}': {str(e)}", "error")
+            migration_status[team_name] = "failed"
+            migration_details[team_name] = team_details
+    
+    # Final step: Handle parent-child relationships if needed
+    if migrate_parent_child:
+        log_and_print("Setting up parent-child relationships")
+        for team_name, team_info in team_cache.items():
+            if team_info.get('parent') and team_name in migration_status and migration_status[team_name] == "success":
+                try:
+                    # Check rate limits before API calls
+                    smart_rate_limit_handler(gh_target)
+                    
+                    target_team = get_team_by_name(gh_target, target_org, team_name)
+                    parent_team = get_team_by_name(gh_target, target_org, team_info['parent'])
+                    
+                    if target_team and parent_team:
+                        set_team_parent(gh_target, target_org, target_team, parent_team)
+                except Exception as e:
+                    log_and_print(f"Error setting parent for team '{team_name}': {str(e)}", "error")
+    
+    # Write final summary
+    successful_migrations = [team for team, status in migration_status.items() if status == "success"]
+    failed_migrations = [team for team, status in migration_status.items() if status != "success"]
+    
+    write_migration_summary(
+        output_folder,
+        source_org,
+        target_org,
+        successful_migrations,
+        failed_migrations,
+        migration_details
+    )
+    
+    return all(status == "success" for status in migration_status.values())
+
+# function to use smart rate handling and implement its core functionality
+def smart_rate_limit_handler(gh_client):
+    """Smart rate limit handler that calculates optimal waiting time"""
+    rate_limit = gh_client.get_rate_limit()
+    remaining = rate_limit.core.remaining
+    
+    # If we have more than 100 requests left, continue
+    if remaining > 100:
+        return False
+        
+    reset_timestamp = rate_limit.core.reset.timestamp()
+    current_timestamp = time.time()
+    time_until_reset = max(1, int(reset_timestamp - current_timestamp))
+    
+    # Calculate sleep time based on remaining requests and time until reset
+    # This ensures we don't completely exhaust the limit
+    if remaining > 10:
+        # Slow down but don't stop completely
+        sleep_time = min(30, time_until_reset / 4)
+        log_and_print(f"Rate limit getting low ({remaining} remaining). Slowing down for {sleep_time:.1f} seconds", "warning")
+    else:
+        # Almost exhausted, wait for reset
+        log_and_print(f"Rate limit nearly exhausted ({remaining} remaining). Waiting {time_until_reset} seconds for reset", "warning")
+        sleep_time = time_until_reset + 5  # Add a buffer
+        
+    time.sleep(sleep_time)
+    return remaining <= 10  # Return True if we needed to wait for reset
+
+def optimize_parent_child_migration(parent_child_relationships, team_cache):
+    """Optimizes parent-child migrations to minimize API calls"""
+    
+    # Sort relationships to ensure parents are created before children
+    dependency_graph = {}
+    root_teams = []
+    
+    # Build dependency graph
+    for child, parent in parent_child_relationships:
+        if child not in dependency_graph:
+            dependency_graph[child] = []
+        dependency_graph[child].append(parent)
+        
+    # Find root teams (no parents)
+    for team in team_cache.keys():
+        if team not in dependency_graph:
+            root_teams.append(team)
+    
+    # Build ordered execution plan (topological sort)
+    execution_order = []
+    visited = set()
+    
+    def visit(team):
+        if team in visited:
+            return
+        visited.add(team)
+        if team in dependency_graph:
+            for parent in dependency_graph[team]:
+                visit(parent)
+        execution_order.append(team)
+    
+    # Visit all teams starting from roots
+    for team in root_teams:
+        visit(team)
+    for team in dependency_graph.keys():
+        visit(team)
+        
+    return execution_order
+
+def get_all_external_groups(org_name, token):
+    """Get all external IDP groups available for an organization"""
+    
+    headers = {
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json'
+    }
+    
+    url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups"
+    all_groups = []
+    page = 1
+    per_page = 100
+    max_retries = 3
+    
+    while True:
+        retry_count = 0
+        while retry_count <= max_retries:
+            try:
+                log_and_print(f"Fetching external IDP groups for organization '{org_name}' (page {page})")
+                paginated_url = f"{url}?per_page={per_page}&page={page}"
+                response = make_github_request('get', paginated_url, headers=headers)
+                
+                if response.status_code == 200:
+                    groups_page = response.json().get('groups', [])
+                    all_groups.extend(groups_page)
+                    
+                    # Check if we need to fetch more pages
+                    if len(groups_page) < per_page:
+                        # We got fewer items than requested per page, so we're done
+                        return all_groups
+                    else:
+                        # Move to next page
+                        page += 1
+                        break  # Exit retry loop and continue with next page
+                        
+                elif response.status_code == 403 and "rate limit exceeded" in response.text.lower():
+                    retry_count += 1
+                    
+                    # Try to get reset time from headers
+                    if 'x-ratelimit-reset' in response.headers:
+                        reset_timestamp = int(response.headers['x-ratelimit-reset'])
+                        wait_time = max(1, reset_timestamp - int(time.time()) + 1)
+                    else:
+                        # Use exponential backoff
+                        wait_time = 5 * (2 ** (retry_count - 1))
+                    
+                    if retry_count <= max_retries:
+                        log_and_print(f"Rate limit exceeded. Attempt {retry_count}/{max_retries}. Waiting {wait_time} seconds before retry...", "warning")
+                        time.sleep(wait_time)
+                    else:
+                        log_and_print(f"Maximum retries reached. Rate limit still exceeded.", "error")
+                        return all_groups
+                else:
+                    log_and_print(f"Failed to fetch external IDP groups: {response.status_code} - {response.text}", "error")
+                    return all_groups
+                    
+            except Exception as e:
+                log_and_print(f"Error fetching external IDP groups: {str(e)}", "error")
+                
+                # Only retry on connection errors
+                if isinstance(e, requests.exceptions.RequestException) and retry_count < max_retries:
+                    retry_count += 1
+                    wait_time = 5 * (2 ** (retry_count - 1))
+                    log_and_print(f"Connection error. Attempt {retry_count}/{max_retries}. Retrying in {wait_time} seconds...", "warning")
+                    time.sleep(wait_time)
+                else:
+                    return all_groups
+                    
+        # If we've tried max_retries and still failing, return what we have so far
+        if retry_count > max_retries:
+            return all_groups
+
 def main():
     """Main function"""
     args = parse_args()
@@ -1014,7 +1132,7 @@ def main():
     setup_logging(args.output_folder)
     
     # Get GitHub tokens and set globals
-    global GH_SOURCE_TOKEN, GH_TARGET_TOKEN
+    global GH_SOURCE_TOKEN, GH_TARGET_TOKEN, GH_SOURCE_VERIFY, GH_TARGET_VERIFY
     
     GH_SOURCE_TOKEN = os.getenv(args.source_token_env)
     if not GH_SOURCE_TOKEN:
@@ -1026,24 +1144,17 @@ def main():
     
     try:
         # Configure SSL verification
-        source_verify = args.source_cert_path if args.source_cert_path else True
-        target_verify = args.target_cert_path if args.target_cert_path else True
-        
-        # Suppress SSL warnings if using custom certificates
-        if args.source_cert_path or args.target_cert_path:
-            import urllib3
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        
-
+        GH_SOURCE_VERIFY = args.source_cert_path if args.source_cert_path else True
+        GH_TARGET_VERIFY = args.target_cert_path if args.target_cert_path else True
         
         gh_source = Github(
             auth=Auth.Token(GH_SOURCE_TOKEN),
-            verify=source_verify,
+            verify=GH_SOURCE_VERIFY,
             base_url=GH_SOURCE_BASE_API_URL
         )
         gh_target = Github(
             auth=Auth.Token(GH_TARGET_TOKEN),
-            verify=target_verify,
+            verify=GH_TARGET_VERIFY,
             base_url=GH_TARGET_BASE_API_URL
         )
         
@@ -1051,7 +1162,7 @@ def main():
         teams_to_migrate = [t.strip() for t in args.teams.split(',')] if args.teams else None
         
         # Start migration
-        migrate_teams(
+        migrate_teams_optimized(
             gh_source,
             gh_target,
             args.source_org,
