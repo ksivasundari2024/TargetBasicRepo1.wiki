@@ -7,6 +7,18 @@ from github.GithubException import GithubException
 import csv
 import time
 
+# GitHub API base URLs
+GH_SOURCE_BASE_API_URL = "https://api.github.com"
+GH_TARGET_BASE_API_URL = "https://api.github.com"
+
+# Global token variables
+GH_SOURCE_TOKEN = None
+GH_TARGET_TOKEN = None
+
+# Global verification settings
+GH_SOURCE_VERIFY = True
+GH_TARGET_VERIFY = True
+
 def log_and_print(message, log_level='info'):
     """Write to log file and print to console with appropriate formatting"""
     RED = '\033[31m'
@@ -63,10 +75,10 @@ def load_repositories_from_file(repo_file_path):
         log_and_print(f"Error loading repository mappings: {str(e)}", 'error')
         raise
 
-def create_github_client(base_url, token, cert_path=None):
+def create_github_client(base_url, token, verify=True):
     """Create a GitHub client with certificate validation."""
     try:
-        github_client = Github(token, base_url=base_url, verify=cert_path)
+        github_client = Github(token, base_url=base_url, verify=verify)
         return github_client
     except Exception as e:
         log_and_print(f"Error creating GitHub client: {str(e)}", 'error')
@@ -79,7 +91,7 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
         target_repo = target_client.get_repo(target_repo_path)
         
         # Get pull requests from the source repository
-        pull_requests = source_repo.get_pulls(state=options.get('pr_state', 'open'))
+        pull_requests = source_repo.get_pulls(state=options.get('pr_state',"all"))
         log_and_print(f"Found {pull_requests.totalCount} pull requests to migrate from {source_repo_path}")
         
         migration_count = 0
@@ -138,6 +150,29 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
                     
                     log_and_print(f"Created PR #{new_pr.number}: {new_pr.title} ({pr.head.ref} → {pr.base.ref})", 'success')
                     
+                    # If the original PR was closed or merged, close the new PR
+                    if pr.state == 'closed':
+                        if pr.merged:
+                            log_and_print(f"Original PR was merged. Note: Cannot automatically merge the new PR", 'warning')
+                            # Add a merged label if possible
+                            try:
+                                try:
+                                    merged_label = target_repo.get_label("merged")
+                                except GithubException:
+                                    merged_label = target_repo.create_label(
+                                        name="merged",
+                                        color="6f42c1",  # GitHub purple
+                                        description="PR was merged in source repository"
+                                    )
+                                new_pr.add_to_labels(merged_label)
+                                log_and_print(f"Added 'merged' label to PR #{new_pr.number}")
+                            except Exception as e:
+                                log_and_print(f"Error adding 'merged' label: {str(e)}", 'warning')
+                        
+                        # Close the PR
+                        new_pr.edit(state="closed")
+                        log_and_print(f"Closed PR #{new_pr.number} to match original PR state", 'success')
+                    
                     # Migrate labels if enabled
                     if options.get('migrate_labels', True):
                         for label in pr.labels:
@@ -178,8 +213,13 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
                     migration_count += 1
                     
                 except GithubException as e:
-                    log_and_print(f"GitHub API error creating PR: {str(e)}", 'error')
-                    error_count += 1
+                    # Check for the specific error message indicating a PR already exists
+                    if e.status == 422 and "A pull request already exists" in str(e.data.get('message', '')):
+                        log_and_print(f"PR already exists for branches {pr.head.ref} → {pr.base.ref} in target repository - skipping", 'warning')
+                        already_exists_count += 1
+                    else:
+                        log_and_print(f"GitHub API error creating PR #{pr.number} '{pr.title}': {str(e)}", 'error')
+                        error_count += 1
             except Exception as e:
                 log_and_print(f"Error processing PR #{pr.number}: {str(e)}", 'error')
                 error_count += 1
@@ -194,14 +234,18 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
 
 def main():
     """Main function to handle pull request migration."""
+    global GH_SOURCE_BASE_API_URL, GH_TARGET_BASE_API_URL
+    global GH_SOURCE_TOKEN, GH_TARGET_TOKEN
+    global GH_SOURCE_VERIFY, GH_TARGET_VERIFY
+    
     parser = argparse.ArgumentParser(description="Migrate GitHub pull requests between repositories")
-    parser.add_argument('-i', '--input_file', type=str, required=True, help="Input file containing repository mappings (format: source_repo::target_repo)")
+    parser.add_argument('-r', '--input_file', type=str, required=True, help="Input file containing repository mappings (format: source_repo::target_repo)")
     parser.add_argument('-st', '--source_token_env', type=str, required=True, help="Environment variable name for Source GitHub token")
     parser.add_argument('-dt', '--target_token_env', type=str, required=True, help="Environment variable name for Target GitHub token")
     parser.add_argument('-sc', '--source_cert_path', type=str, help="Path to Source GitHub certificate")
     parser.add_argument('-tc', '--target_cert_path', type=str, help="Path to Target GitHub certificate")
     parser.add_argument('-o', '--output_folder', type=str, default='./output', help="Output folder for logs")
-    parser.add_argument('--source_url', type=str, default="https://github.example.com/api/v3", help="Source GitHub API URL")
+    parser.add_argument('--source_url', type=str, default="https://api.github.com", help="Source GitHub API URL")
     parser.add_argument('--target_url', type=str, default="https://api.github.com", help="Target GitHub API URL")
     parser.add_argument('--pr_state', type=str, default="open", choices=["open", "closed", "all"], help="Pull request state to migrate (open, closed, all)")
     parser.add_argument('--no_labels', action='store_true', help="Don't migrate PR labels")
@@ -220,14 +264,22 @@ def main():
         format='%(asctime)s - %(levelname)s - %(message)s'
     )
     
+    # Update global API URLs
+    GH_SOURCE_BASE_API_URL = args.source_url
+    GH_TARGET_BASE_API_URL = args.target_url
+    
     # Get GitHub tokens from environment variables
-    source_token = os.getenv(args.source_token_env)
-    if not source_token:
+    GH_SOURCE_TOKEN = os.getenv(args.source_token_env)
+    if not GH_SOURCE_TOKEN:
         raise ValueError(f"Environment variable '{args.source_token_env}' not set or empty")
     
-    target_token = os.getenv(args.target_token_env)
-    if not target_token:
+    GH_TARGET_TOKEN = os.getenv(args.target_token_env)
+    if not GH_TARGET_TOKEN:
         raise ValueError(f"Environment variable '{args.target_token_env}' not set or empty")
+    
+    # Configure SSL verification
+    GH_SOURCE_VERIFY = args.source_cert_path if args.source_cert_path else True
+    GH_TARGET_VERIFY = args.target_cert_path if args.target_cert_path else True
     
     try:
         # Read repository mappings from input file
@@ -235,8 +287,8 @@ def main():
         log_and_print("=== Starting Pull Request Migration ===")
         
         # Create GitHub clients
-        source_client = create_github_client(args.source_url, source_token, args.source_cert_path)
-        target_client = create_github_client(args.target_url, target_token, args.target_cert_path)
+        source_client = create_github_client(GH_SOURCE_BASE_API_URL, GH_SOURCE_TOKEN, GH_SOURCE_VERIFY)
+        target_client = create_github_client(GH_TARGET_BASE_API_URL, GH_TARGET_TOKEN, GH_TARGET_VERIFY)
         
         # Set migration options
         options = {
