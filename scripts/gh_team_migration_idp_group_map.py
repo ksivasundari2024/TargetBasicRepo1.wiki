@@ -178,7 +178,7 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
             log_and_print(f"Team '{team_name}' already exists in organization '{org_name}' with privacy '{team.privacy}'", "warning")
             
             # Just return existing team
-            return team
+            return team,"exist"
             
         except StopIteration:
             # Create a new team normally with retry capability
@@ -190,7 +190,7 @@ def create_or_update_team(gh_target, org_name, team_name, description="", privac
                     notification_setting='notifications_enabled'
                 )
                 log_and_print(f"Created team '{team_name}' in organization '{org_name}' with privacy '{privacy}'", "success")
-                return team
+                return team,"new"
             except GithubException as e:
                 # Handle specific GitHub exceptions
                 if e.status == 422:
@@ -863,7 +863,7 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
             
             # Create team in target org
             source_team = source_org_obj.get_team_by_slug(team_name)
-            target_team = create_or_update_team(
+            target_team,new_or_exist = create_or_update_team(
                 gh_target,
                 target_org,
                 team_name,
@@ -871,7 +871,7 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
                 team_info['privacy']
             )
             
-            if target_team:
+            if target_team and new_or_exist == "new":
                 # Handle IDP mapping if requested
                 if map_idp_groups and idp_group_exists:
                     try:
@@ -933,6 +933,9 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
                     })
                 else:
                     migration_status[team_name] = "success"
+            elif target_team and new_or_exist == "exist":
+                log_and_print(f"Team '{team_name}' already exists in the target organization.", "info")
+                migration_status[team_name] = "exists"
             else:
                 migration_status[team_name] = "failed"
             
@@ -988,9 +991,10 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
 # function to use smart rate handling and implement its core functionality
 def smart_rate_limit_handler(gh_client):
     """Smart rate limit handler that calculates optimal waiting time"""
+    log_and_print(f"Smart rate limit handler")
     rate_limit = gh_client.get_rate_limit()
     remaining = rate_limit.core.remaining
-    
+    log_and_print(f"remaining rate limit : {remaining}")
     # If we have more than 100 requests left, continue
     if remaining > 100:
         return False
