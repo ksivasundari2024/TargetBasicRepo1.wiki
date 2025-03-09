@@ -29,7 +29,7 @@ This utility migrates all releases from source GitHub repositories to target Git
    ```
 3. Set environment variables for your GitHub tokens:
    ```
-   export SOURCE_GITHUB_TOKEN=your_source_token_here
+   export GH_SOURCE_TOKEN=your_source_token_here
    export TARGET_GITHUB_TOKEN=your_target_token_here
    ```
 
@@ -65,11 +65,11 @@ original-org/repo-two::new-org/repo-two
 
 ```bash
 # Set environment variables for GitHub tokens
-export SOURCE_GITHUB_TOKEN=ghp_your_source_token_here
+export GH_SOURCE_TOKEN=ghp_your_source_token_here
 export TARGET_GITHUB_TOKEN=ghp_your_target_token_here
 
 # Run the migration utility
-python gh_release_migration.py -r ./input/repos_to_migrate.txt -o ./output -st SOURCE_GITHUB_TOKEN -dt TARGET_GITHUB_TOKEN
+python gh_release_migration.py -r ./input/repos_to_migrate.txt -o ./output -st GH_SOURCE_TOKEN -dt TARGET_GITHUB_TOKEN
 ```
 
 ## Output

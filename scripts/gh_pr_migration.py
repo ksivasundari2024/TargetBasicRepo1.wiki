@@ -84,6 +84,44 @@ def create_github_client(base_url, token, verify=True):
         log_and_print(f"Error creating GitHub client: {str(e)}", 'error')
         raise
 
+def create_branch_if_missing(target_repo, branch_name, base_branch="main"):
+    """Create a branch in target repo if it doesn't exist"""
+    try:
+        target_repo.get_branch(branch_name)
+        return True  # Branch exists
+    except GithubException:
+        try:
+            # Get the SHA of the base branch
+            base_branch_ref = target_repo.get_branch(base_branch)
+            base_ref = base_branch_ref.commit.sha
+            
+            # Create the new branch
+            target_repo.create_git_ref(f"refs/heads/{branch_name}", base_ref)
+            log_and_print(f"Created missing branch '{branch_name}' in target repository", 'success')
+            
+            # Create a placeholder file to ensure there's at least one difference
+            try:
+                # Create a placeholder commit on the new branch
+                placeholder_content = f"# Placeholder file\nThis file was created to ensure the branch has at least one unique commit.\nCreated during PR migration."
+                placeholder_path = f"placeholder-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}.md"
+                
+                # Create the file in the new branch
+                target_repo.create_file(
+                    path=placeholder_path,
+                    message=f"Add placeholder for migrated PR",
+                    content=placeholder_content,
+                    branch=branch_name
+                )
+                log_and_print(f"Added placeholder commit to branch '{branch_name}'", 'success')
+            except Exception as e:
+                log_and_print(f"Warning: Failed to create placeholder commit: {str(e)}", 'warning')
+                # Continue anyway, as the branch was created successfully
+            
+            return True
+        except Exception as e:
+            log_and_print(f"Failed to create branch '{branch_name}': {str(e)}", 'error')
+            return False
+
 def migrate_pull_requests(source_repo_path, target_repo_path, source_client, target_client, options):
     """Migrate pull requests from source repository to target repository."""
     try:
@@ -117,9 +155,15 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
                     try:
                         target_repo.get_branch(pr.head.ref)
                     except GithubException:
-                        log_and_print(f"Source branch {pr.head.ref} does not exist in target repository", 'error')
-                        error_count += 1
-                        continue
+                        if options.get('create_missing_branches', False):
+                            if not create_branch_if_missing(target_repo, pr.head.ref, pr.base.ref):
+                                log_and_print(f"Source branch {pr.head.ref} could not be created in target repository", 'error')
+                                error_count += 1
+                                continue
+                        else:
+                            log_and_print(f"Source branch {pr.head.ref} does not exist in target repository", 'error')
+                            error_count += 1
+                            continue
                     
                     # Check if target branch exists
                     try:
@@ -250,6 +294,7 @@ def main():
     parser.add_argument('--pr_state', type=str, default="open", choices=["open", "closed", "all"], help="Pull request state to migrate (open, closed, all)")
     parser.add_argument('--no_labels', action='store_true', help="Don't migrate PR labels")
     parser.add_argument('--no_comments', action='store_true', help="Don't migrate PR comments")
+    parser.add_argument('--create-missing-branches', action='store_true', help="Attempt to create missing branches in target repository")
     
     args = parser.parse_args()
     
@@ -295,6 +340,7 @@ def main():
             'pr_state': args.pr_state,
             'migrate_labels': not args.no_labels,
             'migrate_comments': not args.no_comments,
+            'create_missing_branches': args.create_missing_branches
         }
         
         # Process each repository pair
