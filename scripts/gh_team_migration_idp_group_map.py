@@ -862,13 +862,6 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
                     except Exception as e:
                         log_and_print(f"Error mapping team to IDP group: {str(e)}", "error")
                         team_details['idp_mapping_status'] = 'failed'
-                    else:
-                        if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN):
-                            log_and_print(f"Successfully mapped team '{team_name}' to IDP group", "success")
-                            team_details['idp_mapping_status'] = 'success'
-                        else:
-                            log_and_print(f"Failed to map team '{team_name}' to IDP group", "error")
-                            team_details['idp_mapping_status'] = 'failed'
                 
                 # Migrate users if needed and not using IDP mapping
                 if migrate_users and not map_idp_groups:
@@ -892,6 +885,12 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
             elif target_team and new_or_exist == "exist":
                 log_and_print(f"Team '{team_name}' already exists in the target organization.", "info")
                 migration_status[team_name] = "exists"
+                if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN):
+                    log_and_print(f"Successfully mapped team '{team_name}' to IDP group", "success")
+                    team_details['idp_mapping_status'] = 'success'
+                else:
+                    log_and_print(f"Failed to map team '{team_name}' to IDP group", "error")
+                    team_details['idp_mapping_status'] = 'failed'
             else:
                 migration_status[team_name] = "failed"
             
