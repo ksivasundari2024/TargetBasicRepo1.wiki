@@ -553,40 +553,6 @@ def remove_users_from_team(org_name, team_slug, token, users):
     
     return success_count, failed_count, details
 
-def get_external_group_id(org_name, token, group_id):
-    """Get external group details using the group ID
-    
-    Args:
-        org_name: Name of the organization
-        token: GitHub token
-        group_id: External group ID
-    
-    Returns:
-        dict: Group details if successful, None otherwise
-    """
-    headers = {
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json'
-    }
-    
-    url = f"{GH_SOURCE_BASE_API_URL}/orgs/{org_name}/external-groups/{group_id}"
-    
-    try:
-        log_and_print(f"Fetching external group with ID '{group_id}' for organization '{org_name}'")
-        response = make_github_request('get', url, headers=headers, is_source=True)
-        
-        if response.status_code == 200:
-            group_data = response.json()
-            log_and_print(f"Successfully retrieved external group '{group_data.get('group_name')}'", "success")
-            return group_data
-        else:
-            log_and_print(f"Failed to get external group: {response.status_code} - {response.text}", "error")
-            return None
-    except Exception as e:
-        log_and_print(f"Error getting external group: {str(e)}", "error")
-        return None
-
 def map_external_group_to_team(org_name, team_slug, token, group_id=None):
     """Map an external group to a GitHub team
     Args:
@@ -611,38 +577,29 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
             log_and_print(f"Existing mapping group data '{existing_mapping}' ")
             return True
         
-        # If group_id not provided, look it up using team name
-        if not group_id:
-            log_and_print(f"Looking up external group ID for team '{team_slug}'")
-            external_groups_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups?display_name={team_slug}"
-            response = make_github_request('get', external_groups_url, headers=headers)
+        log_and_print(f"Looking up external group ID for team '{team_slug}'")
+        external_groups_url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/external-groups?display_name={team_slug}"
+        response = make_github_request('get', external_groups_url, headers=headers)
+        
+        if response.status_code != 200:
+            log_and_print(f"Failed to get external groups by display name: {response.status_code} - {response.text}", "error")
+            return False
             
-            if response.status_code != 200:
-                log_and_print(f"Failed to get external groups by display name: {response.status_code} - {response.text}", "error")
-                return False
-                
-            groups = response.json().get('groups', [])
-            if not groups:
-                log_and_print(f"No external group found matching team name '{team_slug}'", "warning")
-                return False
-                
-            # Find the best matching group by name
-            matching_group = next((g for g in groups if g['group_name'].lower() == team_slug.lower()), None)
+        groups = response.json().get('groups', [])
+        if not groups:
+            log_and_print(f"No external group found matching team name '{team_slug}'", "warning")
+            return False
             
-            if not matching_group:
-                log_and_print(f"No matching external group found for team '{team_slug}'", "warning")
-                return False
-                
-            group_id = matching_group['group_id']
-            group_name = matching_group['group_name']
-            log_and_print(f"Found matching external group '{group_name}' with ID '{group_id}'", "success")
-        else:
-            # Verify the group exists if ID was provided
-            group_data = get_external_group_id(org_name, token, group_id)
-            if not group_data:
-                log_and_print(f"Cannot map team to non-existent group ID '{group_id}'", "error")
-                return False
-            group_name = group_data.get('group_name', 'Unknown Group')
+        # Find the best matching group by name
+        matching_group = next((g for g in groups if g['group_name'].lower() == team_slug.lower()), None)
+        
+        if not matching_group:
+            log_and_print(f"No matching external group found for team '{team_slug}'", "warning")
+            return False
+            
+        group_id = matching_group['group_id']
+        group_name = matching_group['group_name']
+        log_and_print(f"Found matching external group '{group_name}' with ID '{group_id}'", "success")
         
         # Map team to external group
         url = f"{GH_TARGET_BASE_API_URL}/orgs/{org_name}/teams/{team_slug}/external-groups"
@@ -899,11 +856,11 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
                             log_and_print(f"Removed {success_count} members, {failed_count} failed")
                         
                         # Now map the team to the IDP group
-                        group_id = None
-                        if team_name.lower() in idp_group_cache:
-                            group_id = idp_group_cache[team_name.lower()].get('group_id')
+                        # group_id = None
+                        # if team_name.lower() in idp_group_cache:
+                        #     group_id = idp_group_cache[team_name.lower()].get('group_id')
                             
-                        if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN, group_id):
+                        if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN):
                             log_and_print(f"Successfully mapped team '{team_name}' to IDP group", "success")
                             team_details['idp_mapping_status'] = 'success'
                         else:
