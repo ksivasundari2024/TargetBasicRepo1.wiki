@@ -9,20 +9,39 @@ from github import Auth
 from github.GithubException import GithubException
 import argparse
 import logging
+import warnings  # Add this import
+from urllib3.exceptions import InsecureRequestWarning  # Add this import
 
-def print_separator_with_repo_name(repo_name, phase="...Starting Migration...", total_length=200, counter=None):
-    """Prints a separator line with a message for the repository, phase, and an optional counter."""
-    ### If a counter is provided, add it to the phase text
-    counter_display = f"({counter})" if counter is not None else ""
-    ### Create the message to display, including the counter if provided
-    repo_display = f" {counter_display} ...{phase} for [{repo_name}] ... "
-    ### Calculate the number of equal signs needed to balance the message
-    num_equals = total_length - len(repo_display)
-    ### Split the equal signs evenly between left and right, ensuring balance
-    left_equals = num_equals // 2
-    right_equals = num_equals - left_equals
-    ### Print the formatted separator with the message centered
-    log_and_print(f"\n{'=' * left_equals}{repo_display}{'=' * right_equals}\n")
+# Suppress only the single InsecureRequestWarning from urllib3 needed
+warnings.simplefilter('ignore', InsecureRequestWarning)
+
+def print_migration_header(repo_name, phase="Starting Migration", counter=None):
+    """Prints a visually distinct header for repository migration steps."""
+    # ANSI color codes
+    BLUE = '\033[94m'      # Light blue for borders
+    CYAN = '\033[96m'      # Cyan for repo name
+    YELLOW = '\033[93m'    # Yellow for phase
+    MAGENTA = '\033[95m'   # Magenta for counter
+    RESET = '\033[0m'      # Reset color
+    BOLD = '\033[1m'       # Bold text
+
+    # Current timestamp
+    timestamp = datetime.datetime.now().strftime('%H:%M:%S')
+    
+    # Format the counter if provided
+    counter_display = f"{MAGENTA}[{counter}]{RESET}" if counter is not None else ""
+    
+    # Create the header components
+    border = f"{BLUE}{'=' * 40}{RESET}"
+    repo_display = f"{CYAN}{BOLD}{repo_name}{RESET}"
+    phase_display = f"{YELLOW}{phase}{RESET}"
+    
+    # Print the formatted header
+    print(f"\n{border}")
+    print(f"  {counter_display} {phase_display}")
+    print(f"  📦 Repository: {repo_display}")
+    print(f"  🕒 Time: {timestamp}")
+    print(f"{border}\n")
 
 def load_repositories_from_file(repo_file_path):
     repos = []
@@ -152,6 +171,8 @@ def manage_team_and_user(gh_target,org_repo_name, github_team, permission , user
         if team is None:
             log_and_print(f"...Error : Team '{github_team}' not found in organization '{org_name}'.","error")
             t_status = "not-found"
+            # Return early if team is not found, skipping further operations
+            return t_status, u_status
         ### Get the repository object
         repo = org.get_repo(repo_name)  ### Directly use the org object to get the repo
         
@@ -361,6 +382,20 @@ def extract_org_and_repo(repo_str: str):
     # Split the string into org and repo name
     org_name, repo_name = repo_str.split('/')
     return org_name, repo_name      
+### Get teams from a source repository
+def get_source_repo_teams(gh_source, repo_name: str) -> str:
+    log_and_print(f"...Getting Teams from repo - {repo_name}")
+    try:
+        repo = gh_source.get_repo(repo_name)
+        # Get teams (returns a list of teams)
+        teams = repo.get_teams()
+        # Convert the list of teams to a comma-separated string
+        teams_csv = ", ".join([team.name for team in teams])
+        log_and_print(f"...Teams at {repo_name} are [[[ {teams_csv} ]]] ")
+        return teams_csv
+    except GithubException as e:
+        log_and_print(f"...Error fetching teams for {repo_name} : {e}")
+        return ""  # Return an empty string in case of error
 
 def main():
     ### Setup argument parser for command-line flags
@@ -431,7 +466,7 @@ def main():
 
     count = 1
     for source_org_repo_name, target_org_repo_name  in repo_mappings:
-        print_separator_with_repo_name(source_org_repo_name, phase="Starting migration",counter=count)
+        print_migration_header(source_org_repo_name, phase="...Starting migration...",counter=count)
         log_and_print(f"...Repository: {source_org_repo_name} basic details:---")
 
         # Create repos directory in output folder if it doesn't exist
@@ -496,10 +531,23 @@ def main():
         
         add_team_status = 'no-action'
         remove_user_status = 'no-action'
-        if GH_COMMON_TEAM_NAME and GH_COMMON_TEAM_NAME.strip():
-            add_team_status, remove_user_status = manage_team_and_user(gh_target, target_org_repo_name, GH_COMMON_TEAM_NAME, GH_TEAM_PERMISSION, CURRENT_SCRIPT_USER)
+        
+        # Get source repo team names
+        source_teams = get_source_repo_teams(gh_source, source_org_repo_name)
+        log_and_print(f"...Source repository teams: {source_teams}")
+        
+        # Combine source_teams and GH_COMMON_TEAM_NAME if either has a value
+        combined_team_name = ",".join(filter(None, [GH_COMMON_TEAM_NAME.strip() if GH_COMMON_TEAM_NAME else "", source_teams.strip() if source_teams else ""]))
+        
+                # Manage teams if there are valid names
+        if combined_team_name:
+            for team_name in map(str.strip, combined_team_name.split(',')):
+                if team_name:
+                    add_team_status, remove_user_status = manage_team_and_user(
+                        gh_target, target_org_repo_name, team_name, GH_TEAM_PERMISSION, CURRENT_SCRIPT_USER
+                    )
         else:
-            log_and_print("Skipping team management as GH_COMMON_TEAM_NAME is empty")
+            log_and_print("Skipping team management as no valid team names are provided")
 
         ###-----------------------------------------------
         source_repo_default_branch = get_default_branch(gh_source,source_org_repo_name) 
@@ -528,7 +576,7 @@ def main():
         log_and_print(f"... END ({count})...Migration completed for source repo '{source_org_repo_name}' to Target repo '{target_org_repo_name}' ...")
         count+= 1
         log_and_print(f"..........................................................................................................")
-    log_and_print("*****************... Migration Process Completed... Review Status & log file... *****************")
+    log_and_print("*****************... Migration Process Completed... Review Status & log file... *****************","success")
 
 
 ### ---main program starts here ---

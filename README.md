@@ -267,7 +267,7 @@ source-org-test/test_python_1::destination-org-test/test_python_1
 
 2. Set up environment variables for GitHub tokens or prepare to pass them as parameters:
    ```bash
-   export SOURCE_TOKEN=your_source_github_token
+   export SOURCE_TOKEN=your_GH_SOURCE_TOKEN
    export TARGET_TOKEN=your_target_github_token
    ```
 
