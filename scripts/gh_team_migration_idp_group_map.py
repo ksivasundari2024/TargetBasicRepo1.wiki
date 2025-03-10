@@ -571,7 +571,6 @@ def map_external_group_to_team(org_name, team_slug, token, group_id=None):
         # First check if the team is already mapped to the expected group
         is_mapped, existing_mapping = check_team_external_group_mapping(org_name, team_slug, token, team_slug)
         if is_mapped:
-            log_and_print(f"Team '{team_slug}' is already correctly mapped to external group.  No changes needed.", "warning")
             log_and_print(f"Existing mapping group data '{existing_mapping}' ")
             return True
         
