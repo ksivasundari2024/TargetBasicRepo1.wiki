@@ -261,7 +261,6 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
             source_members = list(source_team.get_members())
         except RateLimitExceededException:
             log_and_print(f"Rate limit exceeded when getting members for team '{source_team.name}'. Waiting for reset...", "warning")
-            smart_rate_limit_handler(source_team._requester._Requester__connection.rate_limiting)
             # Try again after waiting
             source_members = list(source_team.get_members())
             
@@ -288,7 +287,6 @@ def migrate_team_members(source_team, target_team, gh_target, target_org):
                     role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
                 except RateLimitExceededException:
                     log_and_print(f"Rate limit exceeded when checking role for '{member.login}'. Waiting for reset...", "warning")
-                    smart_rate_limit_handler(source_team._requester._Requester__connection.rate_limiting)
                     # Try again after waiting
                     role = 'maintainer' if source_team.get_team_membership(member).role == 'maintainer' else 'member'
                 
@@ -668,16 +666,15 @@ def check_team_external_group_mapping(org_name, team_slug, token, expected_group
                 group_data = mapping_data['groups'][0]  # Get the first (and typically only) mapping
                 group_name = group_data.get('group_name')
                 group_id = group_data.get('group_id')
-                
-                log_and_print(f"Team '{team_slug}' is currently mapped to external group '{group_name}'")
-                
+
+                log_and_print(f"Team '{team_slug}' is already correctly mapped to external group.  No changes needed.", "warning")
                 # If expected_group_name is provided, check if it matches
                 if expected_group_name:
                     is_expected_group = (group_name.lower() == expected_group_name.lower() or 
                                         expected_group_name.lower() in group_name.lower())
                     
                     if is_expected_group:
-                        log_and_print(f"Team '{team_slug}' is already mapped to the expected group '{group_name}'")
+                        log_and_print(f"Team '{team_slug}' is corectly mapped to the expected group '{group_name}'","success")
                         return True, group_data
                     else:
                         log_and_print(f"Team '{team_slug}' is mapped to group '{group_name}' but expected '{expected_group_name}'")
@@ -715,10 +712,6 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
             log_and_print(f"Pre-fetching all teams from source organization...")
             source_org_obj = gh_source.get_organization(source_org)
             
-            # Smart rate limit check before expensive operation
-            if smart_rate_limit_handler(gh_source):
-                log_and_print("Rate limit reached during team fetch, waiting before continuing...")
-            
             all_source_teams = list(source_org_obj.get_teams())
             
             # Cache all teams by slug
@@ -738,7 +731,6 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
             
         except RateLimitExceededException:
             log_and_print("Rate limit reached during initial team fetch. Waiting for reset...", "error")
-            smart_rate_limit_handler(gh_source)
             # Retry recursive call should continue from where we left off
             return migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output_folder, 
                                          teams_to_migrate, migrate_users, map_idp_groups, migrate_parent_child)
@@ -870,6 +862,13 @@ def migrate_teams_optimized(gh_source, gh_target, source_org, target_org, output
                     except Exception as e:
                         log_and_print(f"Error mapping team to IDP group: {str(e)}", "error")
                         team_details['idp_mapping_status'] = 'failed'
+                    else:
+                        if map_external_group_to_team(target_org, team_name, GH_TARGET_TOKEN):
+                            log_and_print(f"Successfully mapped team '{team_name}' to IDP group", "success")
+                            team_details['idp_mapping_status'] = 'success'
+                        else:
+                            log_and_print(f"Failed to map team '{team_name}' to IDP group", "error")
+                            team_details['idp_mapping_status'] = 'failed'
                 
                 # Migrate users if needed and not using IDP mapping
                 if migrate_users and not map_idp_groups:
