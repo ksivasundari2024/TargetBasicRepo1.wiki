@@ -154,7 +154,7 @@ def cleanup_local_directory(directory_path):
             log_and_print(f"Error while clean up : removing final directory {directory_path}: {e}","error")
 
 def manage_team_and_user(gh_target,org_repo_name, github_team, permission , user_name):
-    log_and_print(F"...Adding team '{github_team}' to repo '{org_repo_name}' ")
+    log_and_print(F"...Adding team '{github_team}' to repo '{org_repo_name}' with permission '{permission}'")
     t_status , u_status = "no-action","no-action"
     try:
         ### Get the organization
@@ -182,7 +182,7 @@ def manage_team_and_user(gh_target,org_repo_name, github_team, permission , user
             try:
                 ### Add the team to the repository if not already added
                 team.add_to_repos(repo)
-                ### Set the team's permission on the repository
+                ### Set the team's permission on the repository using the provided permission
                 team.update_team_repository(repo, permission) 
                 log_and_print(f"...Successfully added team '{github_team}' to repository '{org_name}/{repo_name}' with '{permission}' permission...", "success")
                 t_status = "success" 
@@ -190,8 +190,15 @@ def manage_team_and_user(gh_target,org_repo_name, github_team, permission , user
                 log_and_print(f"...Error while adding team '{github_team}' to repository '{org_name}/{repo_name}' with '{permission}' permission: {e}", "error")
                 t_status = "failed" ### Stop further execution if adding the team fails
         else:
-            log_and_print(f"...Team '{github_team}' is already added to repository '{org_name}/{repo_name}'. Skipping addition.", "success")
-            t_status = "no-action"
+            log_and_print(f"...Team '{github_team}' is already added to repository '{org_name}/{repo_name}'. Updating permission to '{permission}'.", "info")
+            try:
+                # Update the team's permission on the repository
+                team.update_team_repository(repo, permission)
+                log_and_print(f"...Successfully updated team '{github_team}' permission to '{permission}'.", "success")
+                t_status = "success"
+            except Exception as e:
+                log_and_print(f"...Error while updating team permission: {e}", "error")
+                t_status = "failed"
     except Exception as e:
         ### Log any error encountered during the process
         log_and_print(f"...Error while managing team '{github_team}' on repository '{org_name}/{repo_name}': {e}", "error")
@@ -383,19 +390,25 @@ def extract_org_and_repo(repo_str: str):
     org_name, repo_name = repo_str.split('/')
     return org_name, repo_name      
 ### Get teams from a source repository
-def get_source_repo_teams(gh_source, repo_name: str) -> str:
+def get_source_repo_teams(gh_source, repo_name: str) -> list:
     log_and_print(f"...Getting Teams from repo - {repo_name}")
     try:
         repo = gh_source.get_repo(repo_name)
         # Get teams (returns a list of teams)
         teams = repo.get_teams()
-        # Convert the list of teams to a comma-separated string
-        teams_csv = ", ".join([team.name for team in teams])
-        log_and_print(f"...Teams at {repo_name} are [[[ {teams_csv} ]]] ")
-        return teams_csv
+        # Create a list of team name and permission pairs
+        teams_with_permissions = []
+        for team in teams:
+            # Get the team's permission on this repository
+            permission = team.permission
+            teams_with_permissions.append((team.name, permission))
+            log_and_print(f"...Found team: {team.name} with permission: {permission}")
+        
+        log_and_print(f"...Teams at {repo_name} are {teams_with_permissions}")
+        return teams_with_permissions
     except GithubException as e:
         log_and_print(f"...Error fetching teams for {repo_name} : {e}")
-        return ""  # Return an empty string in case of error
+        return []  # Return an empty list in case of error
 
 def main():
     ### Setup argument parser for command-line flags
@@ -532,21 +545,26 @@ def main():
         add_team_status = 'no-action'
         remove_user_status = 'no-action'
         
-        # Get source repo team names
-        source_teams = get_source_repo_teams(gh_source, source_org_repo_name)
-        log_and_print(f"...Source repository teams: {source_teams}")
+        # Get source repo team names with permissions
+        source_teams_with_permissions = get_source_repo_teams(gh_source, source_org_repo_name)
+        log_and_print(f"...Source repository teams with permissions: {source_teams_with_permissions}")
         
-        # Combine source_teams and GH_COMMON_TEAM_NAME if either has a value
-        combined_team_name = ",".join(filter(None, [GH_COMMON_TEAM_NAME.strip() if GH_COMMON_TEAM_NAME else "", source_teams.strip() if source_teams else ""]))
+        # Process each team from the source repository
+        for team_name, team_permission in source_teams_with_permissions:
+            if team_name:
+                log_and_print(f"...Adding team '{team_name}' with permission '{team_permission}' from source repository")
+                add_team_status, remove_user_status = manage_team_and_user(
+                    gh_target, target_org_repo_name, team_name, team_permission, CURRENT_SCRIPT_USER
+                )
         
-                # Manage teams if there are valid names
-        if combined_team_name:
-            for team_name in map(str.strip, combined_team_name.split(',')):
-                if team_name:
-                    add_team_status, remove_user_status = manage_team_and_user(
-                        gh_target, target_org_repo_name, team_name, GH_TEAM_PERMISSION, CURRENT_SCRIPT_USER
-                    )
-        else:
+        # Also add the common team if specified
+        if GH_COMMON_TEAM_NAME and GH_COMMON_TEAM_NAME.strip():
+            log_and_print(f"...Adding common team '{GH_COMMON_TEAM_NAME}' with permission '{GH_TEAM_PERMISSION}'")
+            add_team_status, remove_user_status = manage_team_and_user(
+                gh_target, target_org_repo_name, GH_COMMON_TEAM_NAME, GH_TEAM_PERMISSION, CURRENT_SCRIPT_USER
+            )
+        
+        if not source_teams_with_permissions and not (GH_COMMON_TEAM_NAME and GH_COMMON_TEAM_NAME.strip()):
             log_and_print("Skipping team management as no valid team names are provided")
 
         ###-----------------------------------------------
@@ -601,7 +619,7 @@ if __name__ == "__main__":
     TARGET_DEFAULT_BRANCH_NAME = ""
     GH_COMMOM_TOPIC_NAMES = ""
     GH_COMMON_TEAM_NAME = ""
-    GH_TEAM_PERMISSION = "admin"
+    GH_TEAM_PERMISSION = ""
 
     ### repository input file delimiter 
     INPUT_FILE_DELIMITER = "::"
