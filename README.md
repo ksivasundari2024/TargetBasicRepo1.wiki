@@ -160,22 +160,28 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
 
 ## Prerequisites
 
-1. Python 3.8 or later
+1. Python 3.9 or later
 2. Required Python packages (install via `pip install -r requirements.txt`):
    ```
-   requests>=2.32.3
-   PyGithub>=2.4.0
-   cryptography>=43.0.3
+   requests>=2.33.0
+   PyGithub>=2.5.0
+   cryptography>=44.0.0
    cffi>=1.17.1
-   PyJWT>=2.9.0
+   PyJWT>=2.10.0
    PyNaCl>=1.5.0
    urllib3>=2.2.3
+   colorama>=0.4.6
+   pandas>=2.2.0
    ```
 3. GitHub Personal Access Tokens with appropriate scopes:
-   - `repo` (Full control of repositories)
-   - `admin:org` (Full control of orgs and teams)
-   - `delete_repo` (Delete repositories)
-   - `workflow` (Update workflow files)
+   - For classic tokens:
+     - `repo` (Full control of repositories)
+     - `admin:org` (Full control of orgs and teams)
+     - `delete_repo` (Delete repositories)
+     - `workflow` (Update workflow files)
+   - For fine-grained tokens (recommended):
+     - Repository permissions: Read and write for Administration, Code, Commit statuses, and Workflows
+     - Organization permissions: Read and write for Members and Teams
 
 ## Installation
 
@@ -185,14 +191,34 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
    cd github-utilities
    ```
 
-2. Install dependencies:
+2. Create a virtual environment (recommended):
+   ```bash
+   python -m venv venv
+   # On Windows
+   venv\Scripts\activate
+   # On macOS/Linux
+   source venv/bin/activate
+   ```
+
+3. Install dependencies:
    ```bash
    pip install -r requirements.txt
    ```
 
-3. Verify installation:
+4. Verify installation:
    ```bash
-   python -c "import requests, github, cryptography"
+   python -c "import requests, github, cryptography, colorama, pandas"
+   ```
+
+5. Set up your GitHub tokens:
+   ```bash
+   # On Windows
+   set SOURCE_TOKEN=your_source_github_token
+   set TARGET_TOKEN=your_target_github_token
+   
+   # On macOS/Linux
+   export SOURCE_TOKEN=your_source_github_token
+   export TARGET_TOKEN=your_target_github_token
    ```
 
 ## Usage
