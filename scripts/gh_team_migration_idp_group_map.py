@@ -59,7 +59,7 @@ def log_and_print(message, log_level='info'):
         logging.error(message)
     elif log_level == 'success':
         formatted_msg += f"{GREEN}SUCCESS: {message}{RESET}"
-        logging.info(message)
+        logging.info("SUCCESS:"+message)
     elif log_level == 'warning':
         formatted_msg += f"{ORANGE}WARNING: {message}{RESET}"
         logging.warning(message)
@@ -1252,6 +1252,7 @@ def main():
         teams_to_migrate = [t.strip() for t in args.teams.split(',')] if args.teams else None
         
         # Start migration
+        log_and_print("   ...Starting team migration process...   ")
         migrate_teams_optimized(
             gh_source,
             gh_target,
@@ -1263,9 +1264,10 @@ def main():
             args.map_idp_groups,
             args.migrate_parent_child
         )
-        
+        log_and_print("   ...Team migration process completed, please check logs and summary ...   ")
     except Exception as e:
         log_and_print(f"Fatal error: {str(e)}", "error")
+        log_and_print("Team migration process failed", "error")
         raise
     finally:
         if 'gh_source' in locals():
