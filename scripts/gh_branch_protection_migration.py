@@ -105,14 +105,16 @@ def get_protected_branches(repo: str, token: str) -> List[str]:
         return []
     
     branches = [branch['name'] for branch in response.json()]
-    log_and_print(f"...Found {len(branches)} protected branches in {repo}: {', '.join(branches)}")
+    log_and_print(f"...Found {len(branches)} protected branches in {repo}: {', '.join(branches) if branches else 'none'}")
     return branches
 
 def get_branch_protection(repo: str, branch: str, token: str) -> Optional[Dict[str, Any]]:
     """Get branch protection rules for a specific branch."""
     base_api_url = GH_SOURCE_BASE_API_URL if token == SOURCE_TOKEN else GH_TARGET_BASE_API_URL
     url = f'{base_api_url}/repos/{repo}/branches/{branch}/protection'
-    response = requests.get(url, headers=get_github_headers(token))
+    headers = get_github_headers(token)
+    
+    response = requests.get(url, headers=headers)
     
     if response.status_code == 404:
         log_and_print(f"...No protection found for branch '{branch}' in {repo}", "warning")
@@ -122,12 +124,37 @@ def get_branch_protection(repo: str, branch: str, token: str) -> Optional[Dict[s
         log_and_print(f"...Failed to get branch protection: {response.status_code} - {response.text}", "error")
         return None
     
-    return response.json()
+    protection = response.json()
+    log_and_print(f"...Successfully retrieved protection rules for {repo}/{branch}")
+    
+    # Log protection rule types that were found
+    rule_types = []
+    if 'required_status_checks' in protection:
+        rule_types.append('status checks')
+    if 'required_pull_request_reviews' in protection:
+        rule_types.append('PR reviews')
+    if 'restrictions' in protection:
+        rule_types.append('push restrictions')
+    if 'enforce_admins' in protection and protection['enforce_admins']['enabled']:
+        rule_types.append('admin enforcement')
+    if 'required_linear_history' in protection and protection['required_linear_history']['enabled']:
+        rule_types.append('linear history')
+    if 'allow_force_pushes' in protection and not protection['allow_force_pushes']['enabled']:
+        rule_types.append('force push protection')
+    if 'allow_deletions' in protection and not protection['allow_deletions']['enabled']:
+        rule_types.append('deletion protection')
+        
+    log_and_print(f"...Found protection rules: {', '.join(rule_types) if rule_types else 'None'}")
+    
+    return protection
 
 def set_branch_protection(repo: str, branch: str, protection_config: Dict[str, Any], token: str) -> bool:
     """Apply branch protection rules to a branch."""
     base_api_url = GH_SOURCE_BASE_API_URL if token == SOURCE_TOKEN else GH_TARGET_BASE_API_URL
     url = f'{base_api_url}/repos/{repo}/branches/{branch}/protection'
+    
+    # Log what we're about to apply
+    log_and_print(f"...Applying protection rules to {repo}/{branch}")
     
     response = requests.put(url, headers=get_github_headers(token), json=protection_config)
     
@@ -138,48 +165,148 @@ def set_branch_protection(repo: str, branch: str, protection_config: Dict[str, A
     log_and_print(f"...Successfully applied protection rules to {repo}/{branch}", "success")
     return True
 
-def migrate_branch_protection(source_repo: str, target_repo: str, branch: str, token: str, force: bool = False) -> bool:
-    """Migrate branch protection rules from source to target repository for a specific branch."""
+def format_branch_protection_for_update(protection_data: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Formats branch protection data from API response to the format accepted by the update API.
+    
+    GitHub's API returns branch protection settings in a format that is not directly reusable
+    for setting protection on another branch. This function transforms the data accordingly.
+    """
+    formatted_protection = {}
+    
+    # Required pull request reviews
+    if 'required_pull_request_reviews' in protection_data:
+        pr_reviews = protection_data['required_pull_request_reviews']
+        formatted_protection['required_pull_request_reviews'] = {
+            'dismissal_restrictions': {},  # Default empty unless specified
+            'dismiss_stale_reviews': pr_reviews.get('dismiss_stale_reviews', False),
+            'require_code_owner_reviews': pr_reviews.get('require_code_owner_reviews', False),
+            'required_approving_review_count': pr_reviews.get('required_approving_review_count', 1)
+        }
+        
+        # Add dismissal restrictions if they exist
+        if 'dismissal_restrictions' in pr_reviews and pr_reviews['dismissal_restrictions']:
+            dismissal = {}
+            if 'users' in pr_reviews['dismissal_restrictions']:
+                dismissal['users'] = [u['login'] for u in pr_reviews['dismissal_restrictions'].get('users', [])]
+            if 'teams' in pr_reviews['dismissal_restrictions']:
+                dismissal['teams'] = [t['slug'] for t in pr_reviews['dismissal_restrictions'].get('teams', [])]
+            
+            if dismissal:
+                formatted_protection['required_pull_request_reviews']['dismissal_restrictions'] = dismissal
+    
+    # Required status checks
+    if 'required_status_checks' in protection_data:
+        status_checks = protection_data['required_status_checks']
+        formatted_protection['required_status_checks'] = {
+            'strict': status_checks.get('strict', False),
+            'contexts': status_checks.get('contexts', [])
+        }
+    else:
+        # API requires this field even if just set to null
+        formatted_protection['required_status_checks'] = None
+    
+    # Enforce admins
+    if 'enforce_admins' in protection_data:
+        formatted_protection['enforce_admins'] = protection_data['enforce_admins'].get('enabled', False)
+    
+    # Restrictions (who can push)
+    if 'restrictions' in protection_data and protection_data['restrictions']:
+        restrictions = {}
+        if 'users' in protection_data['restrictions']:
+            restrictions['users'] = [u['login'] for u in protection_data['restrictions'].get('users', [])]
+        if 'teams' in protection_data['restrictions']:
+            restrictions['teams'] = [t['slug'] for t in protection_data['restrictions'].get('teams', [])]
+        if 'apps' in protection_data['restrictions']:
+            restrictions['apps'] = [a['slug'] for a in protection_data['restrictions'].get('apps', [])]
+        
+        formatted_protection['restrictions'] = restrictions
+    else:
+        # API requires this field even if just set to null
+        formatted_protection['restrictions'] = None
+    
+    # Additional protection settings
+    if 'required_linear_history' in protection_data:
+        formatted_protection['required_linear_history'] = protection_data['required_linear_history'].get('enabled', False)
+    
+    if 'allow_force_pushes' in protection_data:
+        formatted_protection['allow_force_pushes'] = protection_data['allow_force_pushes'].get('enabled', False)
+    
+    if 'allow_deletions' in protection_data:
+        formatted_protection['allow_deletions'] = protection_data['allow_deletions'].get('enabled', False)
+    
+    if 'block_creations' in protection_data:
+        formatted_protection['block_creations'] = protection_data['block_creations'].get('enabled', False)
+    
+    if 'required_conversation_resolution' in protection_data:
+        formatted_protection['required_conversation_resolution'] = protection_data['required_conversation_resolution'].get('enabled', False)
+    
+    if 'required_signatures' in protection_data:
+        formatted_protection['required_signatures'] = protection_data['required_signatures'].get('enabled', False)
+    
+    log_and_print(f"...Formatted protection data for API compatibility")
+    return formatted_protection
+
+def migrate_branch_protection(source_repo: str, target_repo: str, branch: str, token: str, force: bool = False) -> str:
+    """Migrate branch protection rules from source to target repository for a specific branch.
+    
+    Returns:
+        str: Status of migration - 'success', 'skipped', or 'failed'
+    """
     log_and_print(f"...Migrating protection for branch '{branch}'")
     
     # Check if branch exists in target repository
-    branch_url = f'https://api.github.com/repos/{target_repo}/branches/{branch}'
+    branch_url = f'{GH_TARGET_BASE_API_URL}/repos/{target_repo}/branches/{branch}'
     branch_response = requests.get(branch_url, headers=get_github_headers(token))
     
     if branch_response.status_code != 200:
         log_and_print(f"...Branch '{branch}' does not exist in target repository. Skipping.", "warning")
-        return False
+        return 'skipped'
     
     # Check if branch already has protection in target
-    protection_url = f'https://api.github.com/repos/{target_repo}/branches/{branch}/protection'
+    protection_url = f'{GH_TARGET_BASE_API_URL}/repos/{target_repo}/branches/{branch}/protection'
     protection_response = requests.get(protection_url, headers=get_github_headers(token))
     
     if protection_response.status_code == 200 and not force:
         log_and_print(f"...Branch '{branch}' already has protection rules in target repository. Use --force to overwrite.", "warning")
-        return False
+        return 'skipped'
     
     # Get protection rules from source repository
-    protection = get_branch_protection(source_repo, branch, token)
-    if not protection:
-        return False
+    source_protection = get_branch_protection(source_repo, branch, SOURCE_TOKEN)
+    if not source_protection:
+        # If the branch is reported as protected but doesn't have protection rules,
+        # treat this as a skipped case rather than a failure
+        log_and_print(f"...No actual protection rules found for '{branch}' in source repo (marked as protected but no rules).", "warning")
+        return 'skipped'
+    
+    # Format protection rules for API compatibility
+    formatted_protection = format_branch_protection_for_update(source_protection)
     
     # Apply protection rules to target repository
-    return set_branch_protection(target_repo, branch, protection, token)
+    success = set_branch_protection(target_repo, branch, formatted_protection, token)
+    return 'success' if success else 'failed'
 
 def write_migration_summary(migration_summary_file_path, source_github_repo_name, target_github_repo_name, 
-                           total_branches, migrated_branches, failed_branches):
+                           total_branches, migrated_branches, failed_branches, skipped_branches=0):
     """Write migration summary to a CSV file."""
     file_exists = os.path.isfile(migration_summary_file_path)
 
     with open(migration_summary_file_path, mode='a', newline='') as csv_file:
         fieldnames = ['source_github_repo_name', 'target_github_repo_name', 'total_branches', 
-                     'migrated_branches', 'failed_branches', 'migration_status']
+                     'migrated_branches', 'failed_branches', 'skipped_branches', 'migration_status']
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
 
         if not file_exists:
             writer.writeheader()
 
-        migration_status = "success" if failed_branches == 0 else "partial" if migrated_branches > 0 else "failed"
+        # Only consider non-skipped branches for status calculation
+        actual_total = total_branches - skipped_branches
+        actual_migrated = migrated_branches
+        
+        if actual_total > 0:
+            migration_status = "success" if failed_branches == 0 else "partial" if migrated_branches > 0 else "failed"
+        else:
+            migration_status = "skipped" if skipped_branches == total_branches else "failed"
         
         writer.writerow({
             'source_github_repo_name': source_github_repo_name,
@@ -187,6 +314,7 @@ def write_migration_summary(migration_summary_file_path, source_github_repo_name
             'total_branches': total_branches,
             'migrated_branches': migrated_branches,
             'failed_branches': failed_branches,
+            'skipped_branches': skipped_branches,
             'migration_status': migration_status
         })
 
@@ -204,6 +332,22 @@ def parse_arguments():
     parser.add_argument('-v', '--verbose', action='store_true', help='Enable verbose logging')
     
     return parser.parse_args()
+
+def print_migration_header(repo_name, phase="...Starting Migration...", total_length=100, counter=None):
+    """Prints a formatted header for migration operations.
+    
+    Args:
+        repo_name: The repository name being processed
+        phase: The current phase of migration
+        total_length: The total length of the separator line
+        counter: Optional counter to display progress
+    """
+    counter_display = f"({counter})" if counter is not None else ""
+    repo_display = f" {counter_display} ...{phase} for [{repo_name}] ... "
+    num_equals = total_length - len(repo_display)
+    left_equals = num_equals // 2
+    right_equals = num_equals - left_equals
+    log_and_print(f"\n{'=' * left_equals}{repo_display}{'=' * right_equals}\n")
 
 def main():
     """Main function to orchestrate the branch protection migration process."""
@@ -288,7 +432,7 @@ def main():
     
     count = 1
     for source_org_repo_name, target_org_repo_name in repo_mappings:
-        print_separator_with_repo_name(source_org_repo_name, phase="Starting branch protection migration", counter=count)
+        print_migration_header(source_org_repo_name, phase="Starting branch protection migration", counter=count)
         
         try:
             # Get branches to migrate
@@ -305,11 +449,15 @@ def main():
             total_branches = len(branches)
             migrated_branches = 0
             failed_branches = 0
+            skipped_branches = 0
             
             # Migrate each branch
             for branch in branches:
-                if migrate_branch_protection(source_org_repo_name, target_org_repo_name, branch, TARGET_TOKEN, force_overwrite):
+                status = migrate_branch_protection(source_org_repo_name, target_org_repo_name, branch, TARGET_TOKEN, force_overwrite)
+                if status == 'success':
                     migrated_branches += 1
+                elif status == 'skipped':
+                    skipped_branches += 1
                 else:
                     failed_branches += 1
             
@@ -320,11 +468,12 @@ def main():
                 target_org_repo_name,
                 total_branches,
                 migrated_branches,
-                failed_branches
+                failed_branches,
+                skipped_branches
             )
             
             log_and_print(f"... END ({count})...Branch protection migration completed for source repo '{source_org_repo_name}' to Target repo '{target_org_repo_name}' ...","success")
-            log_and_print(f"...Total branches: {total_branches}, Migrated: {migrated_branches}, Failed: {failed_branches}","success")
+            log_and_print(f"...Total branches: {total_branches}, Migrated: {migrated_branches}, Failed: {failed_branches}, Skipped: {skipped_branches}","success")
             
         except Exception as e:
             log_and_print(f"...Error during branch protection migration for {source_org_repo_name}: {str(e)}", "error")
