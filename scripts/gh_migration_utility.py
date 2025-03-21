@@ -95,10 +95,47 @@ def push_branches_and_tags(local_repo_path, push_url, token):
         # Add the new origin with authentication
         subprocess.run(['git', 'remote', 'add', 'origin', authenticated_url], cwd=local_repo_path, check=True, stderr=subprocess.PIPE)
         
-        log_and_print(f"...Pushing branches and tags to repository...")
-        subprocess.run(['git', 'push', '--all'], cwd=local_repo_path, check=True)
-        subprocess.run(['git', 'push', '--tags'], cwd=local_repo_path, check=True)
-        log_and_print(f"...Successfully pushed - code migration completed...","success")
+        # Set git config for larger HTTP post buffer to handle larger pushes
+        log_and_print(f"...Setting git config for larger HTTP post buffer...")
+        subprocess.run(['git', 'config', 'http.postBuffer', '524288000'], cwd=local_repo_path, check=True)
+        
+        # Enable verbose output for debugging
+        log_and_print(f"...Pushing branches to repository with verbose output...")
+        
+        # Try pushing branches with multiple attempts
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                log_and_print(f"...Push attempt {attempt}/{max_attempts} for branches...")
+                result = subprocess.run(['git', 'push', '--all', '-v'], cwd=local_repo_path, check=True, 
+                                      stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                log_and_print(f"...Branch push output: {result.stdout}")
+                break  # Success, exit the retry loop
+            except subprocess.CalledProcessError as e:
+                log_and_print(f"...Error on push attempt {attempt}: {e.stderr}", "error")
+                if attempt < max_attempts:
+                    log_and_print(f"...Waiting 5 seconds before retry...")
+                    time.sleep(5)  # Wait before retrying
+                else:
+                    raise  # Re-raise the exception after all attempts fail
+        
+        # Try pushing tags with multiple attempts
+        for attempt in range(1, max_attempts + 1):
+            try:
+                log_and_print(f"...Push attempt {attempt}/{max_attempts} for tags...")
+                result = subprocess.run(['git', 'push', '--tags', '-v'], cwd=local_repo_path, check=True, 
+                                      stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                log_and_print(f"...Tags push output: {result.stdout}")
+                break  # Success, exit the retry loop
+            except subprocess.CalledProcessError as e:
+                log_and_print(f"...Error on tags push attempt {attempt}: {e.stderr}", "error")
+                if attempt < max_attempts:
+                    log_and_print(f"...Waiting 5 seconds before retry...")
+                    time.sleep(5)  # Wait before retrying
+                else:
+                    raise  # Re-raise the exception after all attempts fail
+        
+        log_and_print(f"...Successfully pushed - code migration completed...", "success")
         return 'success'
     except subprocess.CalledProcessError as e:
         log_and_print(f"...Error while pushing branches and tags: {e}...","error")
