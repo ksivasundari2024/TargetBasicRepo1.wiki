@@ -10,6 +10,23 @@ from github import Github
 from github import Auth
 from github.GithubException import GithubException, RateLimitExceededException, UnknownObjectException
 
+# Global variables for tokens
+SOURCE_TOKEN = None
+TARGET_TOKEN = None
+
+# Global variables for SSL verification
+SOURCE_VERIFY_SSL = False
+TARGET_VERIFY_SSL = False
+
+# Global variables for API URLs
+GH_SOURCE_BASE_URL = "https://github.com"
+GH_SOURCE_BASE_API_URL = "https://api.github.com"
+GH_TARGET_BASE_URL = "https://github.com"
+GH_TARGET_BASE_API_URL = "https://api.github.com"
+
+# Repository input file delimiter
+INPUT_FILE_DELIMITER = "::"
+
 def log_and_print(message, log_level='info'):
     """Write to log file and print to console with appropriate formatting"""
     RED = '\033[31m'
@@ -266,6 +283,8 @@ def migrate_rulesets(gh_source, gh_target, source_org, target_org, rulesets_to_m
         log_and_print(f"Error during ruleset migration: {str(e)}", "error")
 
 def main():
+    global SOURCE_TOKEN, TARGET_TOKEN, SOURCE_VERIFY_SSL, TARGET_VERIFY_SSL
+    
     parser = argparse.ArgumentParser(description="Migrate rulesets between GitHub organizations")
     parser.add_argument('-so', '--source_org', type=str, required=True, help="Source GitHub organization name")
     parser.add_argument('-to', '--target_org', type=str, required=True, help="Target GitHub organization name")
@@ -291,21 +310,22 @@ def main():
     )
     
     # Get GitHub tokens
-    source_token = os.getenv(args.source_token_env)
-    if not source_token:
+    SOURCE_TOKEN = os.getenv(args.source_token_env)
+    if not SOURCE_TOKEN:
         raise ValueError(f"Environment variable '{args.source_token_env}' not set or empty")
     
-    target_token = os.getenv(args.target_token_env)
-    if not target_token:
+    TARGET_TOKEN = os.getenv(args.target_token_env)
+    if not TARGET_TOKEN:
         raise ValueError(f"Environment variable '{args.target_token_env}' not set or empty")
+    
+    # Update SSL verification settings
+    SOURCE_VERIFY_SSL = args.source_cert_path if args.source_cert_path else True
+    TARGET_VERIFY_SSL = args.target_cert_path if args.target_cert_path else True
     
     try:
         # Initialize GitHub clients
-        GH_SOURCE_BASE_API_URL = "https://api.github.com"
-        GH_TARGET_BASE_API_URL = "https://api.github.com"
-
-        gh_source = Github(base_url=GH_SOURCE_BASE_API_URL, auth=Auth.Token(str(source_token)), verify=args.source_cert_path if args.source_cert_path else True)
-        gh_target = Github(base_url=GH_TARGET_BASE_API_URL, auth=Auth.Token(str(target_token)), verify=args.target_cert_path if args.target_cert_path else True)
+        gh_source = Github(base_url=GH_SOURCE_BASE_API_URL, auth=Auth.Token(str(SOURCE_TOKEN)), verify=SOURCE_VERIFY_SSL)
+        gh_target = Github(base_url=GH_TARGET_BASE_API_URL, auth=Auth.Token(str(TARGET_TOKEN)), verify=TARGET_VERIFY_SSL)
         
         # Parse rulesets list if provided
         rulesets_to_migrate = [r.strip() for r in args.rulesets.split(',')] if args.rulesets else None

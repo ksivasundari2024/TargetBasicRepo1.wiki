@@ -1,22 +1,3 @@
-#!/usr/bin/env python3
-"""
-GitHub Release Migration Utility
-
-This script migrates all releases from source repositories to target repositories.
-It preserves release metadata such as name, body, tag name, draft status, and prerelease status.
-It also downloads and re-uploads any release assets.
-
-Usage:
-    python gh_release_migration.py -r <repo_file> -o <output_folder> -st <source_token_env> -dt <target_token_env> [-sc <source_cert_path>] [-tc <target_cert_path>] 
-
-Arguments:
-    -r, --repo_file: Path to the file containing repository mappings (source::target format)
-    -o, --output_folder: Path to the folder where logs will be saved
-    -st, --source_token_env: Environment variable name for the source GitHub token
-    -dt, --target_token_env: Environment variable name for the target GitHub token
-    -sc, --source_cert_path: Optional path to the source GitHub certificate
-    -tc, --target_cert_path: Optional path to the target GitHub certificate
-"""
 
 import os
 import sys
