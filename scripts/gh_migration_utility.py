@@ -39,8 +39,8 @@ def print_migration_header(repo_name, phase="Starting Migration", counter=None):
     # Print the formatted header
     print(f"\n{border}")
     print(f"  {counter_display} {phase_display}")
-    print(f"  📦 Repository: {repo_display}")
-    print(f"  🕒 Time: {timestamp}")
+    print(f"  Repository: {repo_display}")
+    print(f"  Time: {timestamp}")
     print(f"{border}\n")
 
 def load_repositories_from_file(repo_file_path):
@@ -75,7 +75,7 @@ def create_or_update_repo(gh_target, org_repo_name, visibility="private"):
             log_and_print(f"...Error while creating repository '{repo_name}' failed at org:'{org_name}': {e}","error")
             return None
 
-def push_branches_and_tags(local_repo_path, push_url, token):
+def push_branches_and_tags(local_repo_path, push_url, token, force_push=False):
     try:
         # Remove any existing origin remote
         subprocess.run(['git', 'remote', 'rm', 'origin'], cwd=local_repo_path, check=True, stderr=subprocess.PIPE)
@@ -102,12 +102,17 @@ def push_branches_and_tags(local_repo_path, push_url, token):
         # Enable verbose output for debugging
         log_and_print(f"...Pushing branches to repository with verbose output...")
         
+        # Determine if force flag should be used
+        force_flag = ['--force'] if force_push else []
+        log_and_print(f"...Force push is {'enabled' if force_push else 'disabled'}...")
+        
         # Try pushing branches with multiple attempts
         max_attempts = 3
         for attempt in range(1, max_attempts + 1):
             try:
                 log_and_print(f"...Push attempt {attempt}/{max_attempts} for branches...")
-                result = subprocess.run(['git', 'push', '--all', '-v'], cwd=local_repo_path, check=True, 
+                push_command = ['git', 'push', '--all', '-v'] + force_flag
+                result = subprocess.run(push_command, cwd=local_repo_path, check=True, 
                                       stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
                 log_and_print(f"...Branch push output: {result.stdout}")
                 break  # Success, exit the retry loop
@@ -123,7 +128,8 @@ def push_branches_and_tags(local_repo_path, push_url, token):
         for attempt in range(1, max_attempts + 1):
             try:
                 log_and_print(f"...Push attempt {attempt}/{max_attempts} for tags...")
-                result = subprocess.run(['git', 'push', '--tags', '-v'], cwd=local_repo_path, check=True, 
+                push_command = ['git', 'push', '--tags', '-v'] + force_flag
+                result = subprocess.run(push_command, cwd=local_repo_path, check=True, 
                                       stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
                 log_and_print(f"...Tags push output: {result.stdout}")
                 break  # Success, exit the retry loop
@@ -456,6 +462,7 @@ def main():
     parser.add_argument('-dt', '--target_token_env', type=str, required=True, help="Environment variable name for Destination GitHub personal access token")
     parser.add_argument('-sc', '--source_cert_path', type=str, help="Path/location with filename of the Source GHES Certificate  ")
     parser.add_argument('-tc', '--target_cert_path', type=str, help="Path/location with filename of the Target GHEC Certificate ")
+    parser.add_argument('-f', '--force', action='store_true', help="Force push to target repository, overwriting any existing content")
     args = parser.parse_args()
     ### Get the migration input filename from the argument
     INPUT_FILE_PATH = args.repo_file
@@ -556,7 +563,7 @@ def main():
             target_repo = create_or_update_repo(gh_target, target_org_repo_name, visibility=target_visibility)
             mig_status = None
             if target_repo:
-                mig_status = push_branches_and_tags(local_repo_path, target_repo.clone_url, destination_token)
+                mig_status = push_branches_and_tags(local_repo_path, target_repo.clone_url, destination_token, args.force)
                 if mig_status == 'success':
                     log_and_print("...Repository code , branches and tags pushed successfully to the target ...")
                 else:
