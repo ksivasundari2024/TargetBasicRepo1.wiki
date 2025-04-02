@@ -142,128 +142,185 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
                 
                 # Check if PR already exists in target by title (basic check)
                 existing_prs = list(target_repo.get_pulls(state='all', head=f"{target_repo.owner.login}:{pr.head.ref}", base=pr.base.ref))
+                existing_pr = None
                 
-                if any(existing_pr.title == pr.title for existing_pr in existing_prs):
+                # Debug milestone information early to understand what's available
+                try:
+                    log_and_print(f"Debug - PR #{pr.number} milestone info: {pr.milestone}")
+                    if pr.milestone:
+                        log_and_print(f"Debug - Milestone attributes: title={pr.milestone.title}, number={pr.milestone.number}, state={pr.milestone.state}")
+                except Exception as e:
+                    log_and_print(f"Debug - Error accessing milestone info: {str(e)}")
+                
+                for epr in existing_prs:
+                    if epr.title == pr.title:
+                        existing_pr = epr
+                        break
+                
+                if existing_pr and not options.get('force', False):
                     log_and_print(f"PR with title '{pr.title}' and same head/base already exists in target repository - skipping", 'warning')
                     already_exists_count += 1
-                    continue
-                
-                # Create PR in target repository
-                # Note: This assumes branches with same names exist in target repo
-                try:
-                    # Check if source branch exists
+                    # continue
+                elif existing_pr and options.get('force', False):
+                    log_and_print(f"PR with title '{pr.title}' already exists - updating labels due to force flag", 'info')
+                    new_pr = existing_pr  # Use existing PR for label migration
+                    
+                    # Process milestone for existing PR when force is enabled
+                    migrate_milestone_for_pr(pr, new_pr, target_repo, options)
+                else:
+                    # Create PR in target repository
+                    # Note: This assumes branches with same names exist in target repo
                     try:
-                        target_repo.get_branch(pr.head.ref)
-                    except GithubException:
-                        if options.get('create_missing_branches', False):
-                            if not create_branch_if_missing(target_repo, pr.head.ref, pr.base.ref):
-                                log_and_print(f"Source branch {pr.head.ref} could not be created in target repository", 'error')
+                        # Check if source branch exists
+                        try:
+                            target_repo.get_branch(pr.head.ref)
+                        except GithubException:
+                            if options.get('create_missing_branches', False):
+                                if not create_branch_if_missing(target_repo, pr.head.ref, pr.base.ref):
+                                    log_and_print(f"Source branch {pr.head.ref} could not be created in target repository", 'error')
+                                    error_count += 1
+                                    continue
+                            else:
+                                log_and_print(f"Source branch {pr.head.ref} does not exist in target repository", 'error')
                                 error_count += 1
                                 continue
-                        else:
-                            log_and_print(f"Source branch {pr.head.ref} does not exist in target repository", 'error')
+                        
+                        # Check if target branch exists
+                        try:
+                            target_repo.get_branch(pr.base.ref)
+                        except GithubException:
+                            log_and_print(f"Target branch {pr.base.ref} does not exist in target repository", 'error')
                             error_count += 1
                             continue
-                    
-                    # Check if target branch exists
-                    try:
-                        target_repo.get_branch(pr.base.ref)
-                    except GithubException:
-                        log_and_print(f"Target branch {pr.base.ref} does not exist in target repository", 'error')
-                        error_count += 1
-                        continue
-                    
-                    # Prepare PR body with migration notice
-                    migration_notice = (
-                        f"*This pull request was migrated from {source_repo_path}#{pr.number}.*\n\n"
-                        f"*Original PR created by: {pr.user.login} on {pr.created_at.strftime('%Y-%m-%d')}*\n\n"
-                        f"---\n\n"
-                    )
-                    
-                    new_body = migration_notice + (pr.body or "")
-                    
-                    # Create the PR
-                    new_pr = target_repo.create_pull(
-                        title=pr.title,
-                        body=new_body,
-                        head=pr.head.ref,
-                        base=pr.base.ref,
-                        draft=pr.draft,
-                        maintainer_can_modify=True
-                    )
-                    
-                    log_and_print(f"Created PR #{new_pr.number}: {new_pr.title} ({pr.head.ref} → {pr.base.ref})", 'success')
-                    
-                    # If the original PR was closed or merged, close the new PR
-                    if pr.state == 'closed':
-                        if pr.merged:
-                            log_and_print(f"Original PR was merged. Note: Cannot automatically merge the new PR", 'warning')
-                            # Add a merged label if possible
-                            try:
-                                try:
-                                    merged_label = target_repo.get_label("merged")
-                                except GithubException:
-                                    merged_label = target_repo.create_label(
-                                        name="merged",
-                                        color="6f42c1",  # GitHub purple
-                                        description="PR was merged in source repository"
-                                    )
-                                new_pr.add_to_labels(merged_label)
-                                log_and_print(f"Added 'merged' label to PR #{new_pr.number}")
-                            except Exception as e:
-                                log_and_print(f"Error adding 'merged' label: {str(e)}", 'warning')
                         
-                        # Close the PR
-                        new_pr.edit(state="closed")
-                        log_and_print(f"Closed PR #{new_pr.number} to match original PR state", 'success')
-                    
-                    # Migrate labels if enabled
-                    if options.get('migrate_labels', True):
-                        for label in pr.labels:
-                            try:
-                                # Try to get existing label or create a new one
+                        # Prepare PR body with migration notice
+                        migration_notice = (
+                            f"*This pull request was migrated from {source_repo_path}#{pr.number}.*\n\n"
+                            f"*Original PR created by: {pr.user.login} on {pr.created_at.strftime('%Y-%m-%d')}*\n\n"
+                            f"---\n\n"
+                        )
+                        
+                        new_body = migration_notice + (pr.body or "")
+                        
+                        # Create the PR
+                        new_pr = target_repo.create_pull(
+                            title=pr.title,
+                            body=new_body,
+                            head=pr.head.ref,
+                            base=pr.base.ref,
+                            draft=pr.draft,
+                            maintainer_can_modify=True
+                        )
+                        
+                        log_and_print(f"Created PR #{new_pr.number}: {new_pr.title} ({pr.head.ref} → {pr.base.ref})", 'success')
+                        
+                        # If the original PR was closed or merged, close the new PR
+                        if pr.state == 'closed':
+                            if pr.merged:
+                                log_and_print(f"Original PR was merged. Note: Cannot automatically merge the new PR", 'warning')
+                                # Add a merged label if possible
                                 try:
-                                    target_label = target_repo.get_label(label.name)
-                                except GithubException:
-                                    # Create the label if it doesn't exist
-                                    target_label = target_repo.create_label(
-                                        name=label.name,
-                                        color=label.color,
-                                        description=label.description or ""
-                                    )
-                                    log_and_print(f"Created label '{label.name}' in target repository")
+                                    try:
+                                        merged_label = target_repo.get_label("merged")
+                                    except GithubException:
+                                        merged_label = target_repo.create_label(
+                                            name="merged",
+                                            color="6f42c1",  # GitHub purple
+                                            description="PR was merged in source repository"
+                                        )
+                                    new_pr.add_to_labels(merged_label)
+                                    log_and_print(f"Added 'merged' label to PR #{new_pr.number}")
+                                except Exception as e:
+                                    log_and_print(f"Error adding 'merged' label: {str(e)}", 'warning')
+                            
+                            # Close the PR
+                            new_pr.edit(state="closed")
+                            log_and_print(f"Closed PR #{new_pr.number} to match original PR state", 'success')
+                        
+                        # Process milestone for newly created PR
+                        migrate_milestone_for_pr(pr, new_pr, target_repo, options)
+                        
+                        # Migrate labels if enabled
+                        if options.get('migrate_labels', True):
+                            # First try to get labels using get_labels() method if available
+                            try:
+                                if hasattr(pr, 'get_labels'):
+                                    pr_labels = list(pr.get_labels())
+                                    log_and_print(f"Retrieved {len(pr_labels)} labels using get_labels() method for PR #{pr.number}", 'info')
+                                else:
+                                    # Fallback to labels property if method not available
+                                    pr_labels = pr.labels if hasattr(pr, 'labels') else []
+                                    log_and_print(f"Retrieved {len(pr_labels)} labels using labels property for PR #{pr.number}", 'info')
                                 
-                                # Add label to the PR
-                                new_pr.add_to_labels(target_label)
-                                log_and_print(f"Added label '{label.name}' to PR #{new_pr.number}")
-                            except Exception as e:
-                                log_and_print(f"Error adding label '{label.name}' to PR: {str(e)}", 'warning')
-                    
-                    # Migrate comments if enabled
-                    if options.get('migrate_comments', True):
-                        comments_migrated = 0
-                        for comment in pr.get_issue_comments():
-                            try:
-                                comment_body = f"*Originally commented by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n{comment.body}"
-                                new_pr.create_issue_comment(comment_body)
-                                comments_migrated += 1
-                                # Add a small delay to prevent rate limiting
-                                time.sleep(0.5)
-                            except Exception as e:
-                                log_and_print(f"Error migrating comment: {str(e)}", 'warning')
+                                if not pr_labels:
+                                    log_and_print(f"No labels found for PR #{pr.number}", 'warning')
+                                
+                                # Process each label
+                                for label in pr_labels:
+                                    try:
+                                        log_and_print(f"Processing label: {label.name} (color: {label.color})")
+                                        
+                                        try:
+                                            # Check if target label exists
+                                            target_label = target_repo.get_label(label.name)
+                                            log_and_print(f"Label '{label.name}' already exists in target repo")
+                                        except GithubException as e:
+                                            log_and_print(f"Label '{label.name}' not found in target repo, creating it")
+                                            # Create the label with error handling
+                                            try:
+                                                label_color = label.color if hasattr(label, 'color') else "ededed"  # default light gray
+                                                label_description = label.description if hasattr(label, 'description') else ""
+                                                
+                                                target_label = target_repo.create_label(
+                                                    name=label.name,
+                                                    color=label_color,
+                                                    description=label_description
+                                                )
+                                                log_and_print(f"Created label '{label.name}' in target repository", 'success')
+                                            except Exception as create_error:
+                                                log_and_print(f"Failed to create label '{label.name}': {str(create_error)}", 'error')
+                                                continue
+                                        
+                                        # Add label to PR with error handling
+                                        try:
+                                            new_pr.add_to_labels(target_label)
+                                            log_and_print(f"Added label '{label.name}' to PR #{new_pr.number}", 'success')
+                                        except Exception as add_error:
+                                            log_and_print(f"Failed to add label '{label.name}' to PR: {str(add_error)}", 'error')
+                                    
+                                    except Exception as label_error:
+                                        log_and_print(f"Error processing label: {str(label_error)}", 'error')
+                            
+                            except Exception as labels_error:
+                                log_and_print(f"Error retrieving or processing labels: {str(labels_error)}", 'error')
+                        else:
+                            log_and_print(f"Label migration disabled by options: {options.get('migrate_labels')}", 'warning')
                         
-                        log_and_print(f"Migrated {comments_migrated} comments to PR #{new_pr.number}")
-                    
-                    migration_count += 1
-                    
-                except GithubException as e:
-                    # Check for the specific error message indicating a PR already exists
-                    if e.status == 422 and "A pull request already exists" in str(e.data.get('message', '')):
-                        log_and_print(f"PR already exists for branches {pr.head.ref} → {pr.base.ref} in target repository - skipping", 'warning')
-                        already_exists_count += 1
-                    else:
-                        log_and_print(f"GitHub API error creating PR #{pr.number} '{pr.title}': {str(e)}", 'error')
-                        error_count += 1
+                        # Migrate comments if enabled
+                        if options.get('migrate_comments', True):
+                            comments_migrated = 0
+                            for comment in pr.get_issue_comments():
+                                try:
+                                    comment_body = f"*Originally commented by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n{comment.body}"
+                                    new_pr.create_issue_comment(comment_body)
+                                    comments_migrated += 1
+                                    # Add a small delay to prevent rate limiting
+                                    time.sleep(0.5)
+                                except Exception as e:
+                                    log_and_print(f"Error migrating comment: {str(e)}", 'warning')
+                            
+                            log_and_print(f"Migrated {comments_migrated} comments to PR #{new_pr.number}")
+                        
+                        migration_count += 1
+                        
+                    except GithubException as e:
+                        # Check for the specific error message indicating a PR already exists
+                        if e.status == 422 and "A pull request already exists" in str(e.data.get('message', '')):
+                            log_and_print(f"PR already exists for branches {pr.head.ref} → {pr.base.ref} in target repository - skipping", 'warning')
+                            already_exists_count += 1
+                        else:
+                            log_and_print(f"GitHub API error creating PR #{pr.number} '{pr.title}': {str(e)}", 'error')
+                            error_count += 1
             except Exception as e:
                 log_and_print(f"Error processing PR #{pr.number}: {str(e)}", 'error')
                 error_count += 1
@@ -275,6 +332,53 @@ def migrate_pull_requests(source_repo_path, target_repo_path, source_client, tar
         
     except Exception as e:
         log_and_print(f"Error during PR migration: {str(e)}", 'error')
+
+def migrate_milestone_for_pr(source_pr, target_pr, target_repo, options):
+    """Migrate milestone from source PR to target PR if present."""
+    if options.get('migrate_milestones', True):
+        try:
+            log_and_print(f"Checking for milestone on PR #{source_pr.number}")
+            if source_pr.milestone:
+                log_and_print(f"Found milestone: {source_pr.milestone.title} (state: {source_pr.milestone.state})")
+                
+                # Try to find matching milestone in target repo
+                target_milestone = None
+                for milestone in target_repo.get_milestones(state='all'):
+                    if milestone.title == source_pr.milestone.title:
+                        target_milestone = milestone
+                        log_and_print(f"Found existing milestone '{milestone.title}' in target repo")
+                        break
+                
+                # Create milestone if it doesn't exist
+                if not target_milestone:
+                    log_and_print(f"Creating milestone '{source_pr.milestone.title}' in target repo")
+                    milestone_kwargs = {
+                        'title': source_pr.milestone.title,
+                        'state': source_pr.milestone.state,
+                        'description': source_pr.milestone.description or '',
+                    }
+                    
+                    # Only set due date if it exists in source milestone
+                    if source_pr.milestone.due_on:
+                        milestone_kwargs['due_on'] = source_pr.milestone.due_on
+                    
+                    target_milestone = target_repo.create_milestone(**milestone_kwargs)
+                    log_and_print(f"Created milestone '{target_milestone.title}' in target repository", 'success')
+                
+                # Set milestone on the PR
+                try:
+                    # Using the issue API to set milestone since PR is also an issue
+                    issue = target_repo.get_issue(target_pr.number)
+                    issue.edit(milestone=target_milestone)
+                    log_and_print(f"Set milestone '{target_milestone.title}' on PR #{target_pr.number}", 'success')
+                except Exception as milestone_error:
+                    log_and_print(f"Failed to set milestone: {str(milestone_error)}", 'error')
+            else:
+                log_and_print(f"No milestone found on source PR #{source_pr.number}")
+        except Exception as e:
+            log_and_print(f"Error migrating milestone: {str(e)}", 'error')
+    else:
+        log_and_print(f"Milestone migration disabled by options", 'warning')
 
 def main():
     """Main function to handle pull request migration."""
@@ -294,7 +398,9 @@ def main():
     parser.add_argument('--pr_state', type=str, default="open", choices=["open", "closed", "all"], help="Pull request state to migrate (open, closed, all)")
     parser.add_argument('--no_labels', action='store_true', help="Don't migrate PR labels")
     parser.add_argument('--no_comments', action='store_true', help="Don't migrate PR comments")
+    parser.add_argument('--no_milestones', action='store_true', help="Don't migrate PR milestones")
     parser.add_argument('--create-missing-branches', action='store_true', help="Attempt to create missing branches in target repository")
+    parser.add_argument('--force', action='store_true', help="Force migration even if PRs already exist - will update labels on existing PRs")
     
     args = parser.parse_args()
     
@@ -340,8 +446,12 @@ def main():
             'pr_state': args.pr_state,
             'migrate_labels': not args.no_labels,
             'migrate_comments': not args.no_comments,
-            'create_missing_branches': args.create_missing_branches
+            'migrate_milestones': not args.no_milestones,
+            'create_missing_branches': args.create_missing_branches,
+            'force': args.force
         }
+        
+        log_and_print(f"Migration options: {options}", 'info')
         
         # Process each repository pair
         for source_repo, target_repo in repo_mappings:
