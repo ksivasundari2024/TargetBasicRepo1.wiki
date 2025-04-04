@@ -59,3 +59,4 @@ Thumbs.db
 # Sensitive data
 *.token
 *.secret
+in/repo_gh.txt

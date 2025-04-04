@@ -12,6 +12,11 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
    - [Team Migration](#team-migration)
    - [Team Permission Management](#team-permission-management)
    - [Branch Management](#branch-management)
+   - [Release Migration](#release-migration)
+   - [Issues Migration](#issues-migration)
+   - [Environment Migration](#environment-migration)
+   - [Variables and Secrets Migration](#variables-and-secrets-migration)
+   - [Wiki Migration](#wiki-migration)
 5. [Environment Variables](#environment-variables)
 6. [Notes](#notes)
    - [Security Best Practices](#security-best-practices)
@@ -33,6 +38,8 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
    - Repository description and settings migration
    - Handles large repositories with pagination
    - Preserves commit history and tags
+   - Enhanced support for large file migration from GHES to GHEC
+   - Configurable Git buffer sizes and timeouts for large repositories
 
 2. **Team Migration Utility** (`gh_team_migration.py`)
    - Migrate teams between GitHub organizations
@@ -43,103 +50,6 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
    - Support for nested team structures
    - Maintains team hierarchies
    - Handles team synchronization conflicts
-
-   ### Features
-
-   - Migrates teams from source to target organization
-   - Preserves team roles (maintainer/member)
-   - Handles rate limiting automatically
-   - Provides detailed logging with color-coded output (INFO, WARNING, ERROR, SUCCESS)
-   - Validates user existence and organization membership
-   - Skips organization owners during team membership migration
-   - Generates migration summary in CSV format
-
-   ### Prerequisites
-
-   - GitHub Personal Access Tokens with appropriate permissions:
-     - Source organization token with `read:org` permission
-     - Target organization token with `admin:org` permission
-   - Users must be members of the target organization before they can be added to teams
-   - SSL certificates (if using GitHub Enterprise)
-
-   ### Usage
-
-   ```bash
-   python gh_team_migration.py -so "source-org" -to "target-org" -st "SOURCE_TOKEN" -dt "TARGET_TOKEN" [-sc "source.crt" -tc "target.crt"] [-o "output_dir"]
-   ```
-
-   ### Parameters
-
-   - `-so, --source-org`: Source organization name
-   - `-to, --target-org`: Target organization name
-   - `-st, --source-token`: GitHub token for source organization
-   - `-dt, --target-token`: GitHub token for target organization
-   - `-sc, --source-cert`: (Optional) SSL certificate for source GitHub Enterprise
-   - `-tc, --target-cert`: (Optional) SSL certificate for target GitHub Enterprise
-   - `-o, --output`: (Optional) Output directory for migration summary
-
-   ### Behavior
-
-   1. **Team Creation**:
-      - Creates teams in target organization if they don't exist
-      - Preserves existing teams if they already exist
-
-   2. **Member Migration**:
-      - Validates user existence on GitHub before migration
-      - Checks if users are members of target organization
-      - Skips organization owners automatically
-      - Preserves member roles (maintainer/member)
-      - Handles rate limits gracefully
-
-   3. **Error Handling**:
-      - Provides clear error messages for common issues
-      - Handles GitHub API rate limits automatically
-      - Generates detailed logs with status indicators
-
-   4. **Logging**:
-      - INFO: General process information
-      - WARNING: Non-critical issues (e.g., user not in org)
-      - ERROR: Critical issues that need attention
-      - SUCCESS: Successful operations
-
-   ### Common Issues and Solutions
-
-   1. **User Not Found**:
-      - Ensure the user exists on GitHub
-      - Check if username is spelled correctly
-
-   2. **Cannot Add User to Team**:
-      - Verify user is a member of the target organization
-      - Ensure user has accepted the organization invitation
-      - Check if user is an organization owner (will be skipped)
-
-   3. **Rate Limit Exceeded**:
-      - Script will automatically wait for rate limit reset
-      - No action needed
-
-   ### Output
-
-   The script generates a CSV file containing:
-   - Team name
-   - Migration status
-   - Error messages (if any)
-   - Timestamp
-
-   ### Best Practices
-
-   1. **Before Migration**:
-      - Ensure users are members of target organization
-      - Verify source and target tokens have correct permissions
-      - Test with a small team first
-
-   2. **During Migration**:
-      - Monitor the colored output for any warnings or errors
-      - Check if users need to accept organization invitations
-
-   3. **After Migration**:
-      - Review the migration summary CSV
-      - Verify team memberships in target organization
-      - Check team permissions are correctly set
 
 3. **Team Permission Utility** (`gh_util_add_team_permission.py`)
    - Manage team roles and permissions
@@ -157,6 +67,99 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
    - Updates pull request targets
    - Handles branch dependencies
    - Updates workflow files
+
+5. **Release Migration Utility** (`gh_release_migration.py`)
+   - Migrate releases between repositories
+   - Preserve release metadata (title, description, tag, etc.)
+   - Transfer release assets with proper content types
+   - Support for force migration to overwrite existing releases
+   - Robust asset migration with retry mechanisms
+   - Fallback to generic content type when original fails
+   - Windows-specific handling for "file in use" errors
+   - Detailed logging and error handling
+
+6. **Issues Migration Utility** (`gh_issues_migration.py`)
+   - Migrate issues between repositories
+   - Preserve issue metadata (title, description, labels, etc.)
+   - Transfer issue comments
+   - Note original assignees in issue descriptions
+   - Create labels in target repository if they don't exist
+   - Detailed migration summary with success/failure counts
+
+7. **Pull Request Migration Utility** (`gh_pr_migration.py`)
+   - Migrate pull requests between repositories
+   - Preserve PR metadata and descriptions
+   - Transfer PR comments and review history
+   - Handle PR state (open, closed, merged)
+
+8. **Branch Protection Migration** (`gh_branch_protection_migration.py`)
+   - Migrate branch protection rules between repositories
+   - Preserve required status checks
+   - Transfer review requirements
+   - Maintain code owner settings
+
+9. **Environment Migration Utility** (`gh_environment_migration.py`)
+   - Migrate GitHub repository environments
+   - Transfer environment variables and secrets
+   - Preserve deployment protection rules
+   - Support for wait timers, required reviewers, and branch policies
+
+10. **Variables and Secrets Migration** (`gh_variable_secret_migration.py`)
+    - Migrate repository variables between repositories
+    - Transfer repository secrets (Actions, Codespaces, Dependabot)
+    - Secure handling of sensitive data
+    - Support for different secret types
+
+11. **Wiki Migration Utility** (`gh_wiki_migration.py`)
+    - Migrate wiki content between repositories
+    - Clone wiki repositories and transfer all pages
+    - Preserve wiki history and formatting
+    - Enable wiki in target repository if needed
+
+12. **Organization Ruleset Migration** (`gh_org_ruleset_migration.py`)
+    - Migrate organization-level rulesets
+    - Transfer repository ruleset configurations
+    - Preserve branch protection settings at org level
+
+13. **Organization Webhook Migration** (`gh_ent_org_webhook_migration.py`)
+    - Migrate webhooks from one organization to another
+    - Preserve webhook configurations and secrets
+    - Support for different webhook types
+
+14. **Post-Migration Reporting** (`gh_post_migration_report.py`)
+    - Generate comprehensive migration reports
+    - Track success and failure rates
+    - Identify issues requiring manual intervention
+
+15. **Description Migration Utility** (`gh_util_desc_migration.py`)
+    - Migrate repository descriptions
+    - Add migration timestamps to descriptions
+    - Preserve existing description content
+
+16. **Gist Migration Utility** (`gh_util_gist_migration.py`)
+    - Migrate gists between GitHub accounts
+    - Preserve gist content and descriptions
+    - Support for public and secret gists
+
+17. **Properties Ruleset Utility** (`gh_util_properties_ruleset.py`)
+    - Configure repository property rulesets
+    - Apply consistent property settings across repositories
+    - Support for bulk ruleset operations
+
+18. **Settings Manager Utility** (`gh_util_settings_manager.py`)
+    - Manage repository settings in bulk
+    - Configure visibility, merge options, and more
+    - Apply consistent settings across multiple repositories
+
+19. **Team Migration with IDP Group Mapping** (`gh_team_migration_idp_group_map.py`)
+    - Migrate teams with Identity Provider group mappings
+    - Preserve team-to-IDP group connections
+    - Support for enterprise identity management integration
+
+20. **Git Token Check Utility** (`git_token_check.py`)
+    - Validate GitHub token permissions
+    - Check token scopes and access levels
+    - Verify token validity for specific operations
 
 ## Prerequisites
 
@@ -225,210 +228,72 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
 
 ### Repository Migration
 
-The Repository Migration Utility (`gh_migration_utility.py`) allows you to migrate repositories between GitHub organizations with configurable settings for visibility, team permissions, and topic preservation.
-
-#### Basic Usage
+The repository migration utility supports migrating repositories between GitHub organizations, including all branches, tags, and settings.
 
 ```bash
-python gh_migration_utility.py -r "path/to/repo_list.txt" -st "SOURCE_TOKEN" -dt "TARGET_TOKEN" -o "output_directory"
+python scripts/gh_migration_utility.py -r <repo_file> -o <output_folder> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>]
 ```
 
-#### Parameters
+#### Large File Migration Support
 
-- `-r, --repos-file`: Path to file containing repository mapping (format: `source-org/repo-name::target-org/repo-name`)
-- `-st, --source-token-env`: Environment variable name containing source GitHub token (default: SOURCE_TOKEN)
-- `-dt, --target-token-env`: Environment variable name containing target GitHub token (default: TARGET_TOKEN)
-- `-o, --output-dir`: Output directory for cloned repositories and logs
-- `-sc, --source-cert-path`: (Optional) Path to SSL certificate for source GitHub Enterprise
-- `-tc, --target-cert-path`: (Optional) Path to SSL certificate for target GitHub Enterprise
-- `-p, --properties-file`: (Optional) Path to properties ruleset file for custom repository settings
+For repositories with large files, the migration utility now includes enhanced support:
 
-#### Features
-
-1. **Visibility Mapping**
-   - Configurable mapping between source and target repository visibility
-   - Default mapping: private→private, internal→internal, public→internal
-   - Can be customized by modifying the `VISIBILITY_MAPPING` dictionary
-
-2. **Authentication**
-   - Supports token-based authentication for private repository access
-   - Automatically adds authentication tokens to clone URLs
-   - Resolves "Repository not found" errors during migration
-
-3. **Team Management**
-   - Optional team addition to repositories
-   - Can be disabled by setting `GH_COMMON_TEAM_NAME` to empty string
-
-4. **Topic Handling**
-   - Preserves existing repository topics
-   - Optional addition of common topics
-   - Can be disabled by setting `GH_COMMOM_TOPIC_NAMES` to empty string
-
-5. **SSL Verification**
-   - Flexible SSL verification options
-   - Can use certificate paths or disable verification entirely
-   - Helpful for internal GitHub Enterprise instances
-
-#### Repository List Format
-
-The repository list file should contain one repository mapping per line in the format:
-```
-source-org/repo-name::target-org/repo-name
+```bash
+python scripts/gh_migration_utility.py -r <repo_file> -o <output_folder> -st <source_token_env> -dt <target_token_env> --large-file-threshold 200 --chunk-size 100 --max-retries 5
 ```
 
-Example:
-```
-source-org-test/java_repo_1::destination-org-test/java_repo_1
-source-org-test/test_python_1::destination-org-test/test_python_1
-```
-
-#### Example Workflow
-
-1. Create an input file (e.g., `repo_test.txt`) with repository mappings:
-   ```
-   # Format: source-org/repo::target-org/repo
-   source-org/repo1::target-org/repo1
-   source-org/repo2::target-org/repo2
-   ```
-
-2. Set up environment variables for GitHub tokens or prepare to pass them as parameters:
-   ```bash
-   export SOURCE_TOKEN=your_GH_SOURCE_TOKEN
-   export TARGET_TOKEN=your_target_github_token
-   ```
-
-3. Run the repository migration script:
-   ```bash
-   # Using environment variables
-   python scripts/gh_migration_utility.py \
-     -r in/repo_test.txt \
-     -o output \
-   
-   # Or specifying token environment variable names
-   python scripts/gh_migration_utility.py \
-     -r in/repo_test.txt \
-     -st SOURCE_TOKEN \
-     -dt TARGET_TOKEN \
-     -o output \
-   
-   # With optional SSL certificates
-   python scripts/gh_migration_utility.py \
-     -r in/repo_test.txt \
-     -st SOURCE_TOKEN \
-     -dt TARGET_TOKEN \
-     -sc path/to/source_cert.crt \
-     -tc path/to/target_cert.crt \
-     -o output
-   
-   # With properties ruleset file
-   python scripts/gh_migration_utility.py \
-     -r in/repo_test.txt \
-     -st SOURCE_TOKEN \
-     -dt TARGET_TOKEN \
-     -p path/to/properties_ruleset.txt \
-     -o output
-   ```
-
-#### SSL Verification Options
-
-The repository migration utility now supports flexible SSL verification options:
-
-1. **With Certificate Paths**
-   - Provide paths to SSL certificates using `-sc` and `-tc` parameters
-   - This is the most secure option for GitHub Enterprise instances
-
-2. **Without Certificate Paths**
-   - If certificate paths are not provided, SSL verification will be disabled
-   - This is useful for testing or when certificates are not available
-   - You will see SSL verification warnings in the logs, but the script will function normally
-
-#### Configuration Options
-
-The script includes several configurable options that can be modified in the code:
-
-1. **Visibility Mapping**
-   - `VISIBILITY_MAPPING` dictionary controls how repository visibility is translated
-   - Default: private→private, internal→internal, public→internal
-   - Modify this to enforce your organization's visibility policies
-
-2. **Team Management**
-   - `GH_COMMON_TEAM_NAME`: Set to a team name to add that team to all migrated repositories
-   - Set to empty string to disable team management
-
-3. **Topic Management**
-   - `GH_COMMOM_TOPIC_NAMES`: Set to topic names to add those topics to all migrated repositories
-   - Set to empty string to disable common topic addition
-
-4. **Default Branch**
-   - `TARGET_DEFAULT_BRANCH_NAME`: Set to a branch name to use as default in target repositories
-   - If empty, the script will use the source repository's default branch
+- `--large-file-threshold`: Size threshold in MB to consider a repository as having large files (default: 100MB)
+- `--chunk-size`: Chunk size in MB for large file transfers (default: 50MB)
+- `--max-retries`: Maximum number of retries for failed transfers (default: 3)
 
 ### Team Migration
 
-Run the team migration script to transfer teams and their members:
 ```bash
-python scripts/gh_team_migration.py \
-  -so source-org \
-  -to target-org \
-  -st SOURCE_TOKEN_ENV \
-  -dt TARGET_TOKEN_ENV \
-  -sc path/to/source_cert.crt \
-  -tc path/to/target_cert.crt \
-  -o output
+python scripts/gh_team_migration.py -so <source_org> -to <target_org> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>] [-o <output_dir>]
 ```
-
-Optional parameters:
-- `-t TEAM1,TEAM2`: Migrate specific teams only
-- `-o output_folder`: Specify output folder for logs (default: ./output)
-- `-d`: Dry run mode (validate without making changes)
-- `-v`: Verbose output for debugging
 
 ### Team Permission Management
 
-Manage team permissions across repositories:
 ```bash
-python scripts/gh_util_add_team_permission.py \
-  -r input/teams.csv \
-  -t GH_TOKEN_ENV \
-  -c path/to/cert.crt \
-  -o output
-```
-
-Input file format (`teams.csv`):
-```
-# Format: org/repo;team1=permission1,team2=permission2
-org/repo;team1=admin,team2=write
-org/repo2;team3=maintain
-
-# Available permissions:
-# - admin: Full access
-# - maintain: Maintain access without security options
-# - write: Read/write access
-# - triage: Read/triage access
-# - read: Read-only access
+python scripts/gh_util_add_team_permission.py -r <repo_file> -t <team_name> -p <permission_level> -dt <token_env> [-tc <target_cert>] [-o <output_dir>]
 ```
 
 ### Branch Management
 
-Rename branches and update default branch settings:
 ```bash
-python scripts/gh_util_branch_rename.py \
-  -r input/branches.csv \
-  -t GH_TOKEN_ENV \
-  -c path/to/cert.crt \
-  -o output
+python scripts/gh_util_branch_rename.py -r <repo_file> -ob <old_branch> -nb <new_branch> -dt <token_env> [-tc <target_cert>] [-o <output_dir>]
 ```
 
-Input file format (`branches.csv`):
-```
-# Format: org/repo;old_branch=new_branch;default_branch
-org/repo;master=main;main
-org/repo2;develop=development;development
+### Release Migration
 
-# Notes:
-# - Leave default_branch empty to keep current default
-# - Use comma for multiple branch renames
-# - Example: org/repo;master=main,dev=develop;main
+```bash
+python scripts/gh_release_migration.py -r <repo_file> -o <output_dir> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>] [-f]
+```
+
+- `-f, --force`: Force overwrite of existing releases in target repository
+
+### Issues Migration
+
+```bash
+python scripts/gh_issues_migration.py -r <repo_file> -o <output_dir> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>]
+```
+
+### Environment Migration
+
+```bash
+python scripts/gh_environment_migration.py -i <input_file> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>] [-o <output_dir>]
+```
+
+### Variables and Secrets Migration
+
+```bash
+python scripts/gh_variable_secret_migration.py -r <repo_file> -o <output_dir> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>] [--variables] [--secrets] [--codespaces-secrets] [--dependabot-secrets]
+```
+
+### Wiki Migration
+
+```bash
+python scripts/gh_wiki_migration.py -r <repo_file> -o <output_dir> -st <source_token_env> -dt <target_token_env> [-sc <source_cert> -tc <target_cert>]
 ```
 
 ## Environment Variables
@@ -533,6 +398,61 @@ Run any script with `-h` for help:
 ```bash
 python script.py -h
 ```
+
+## Recent Enhancements
+
+### GitHub Release Migration Improvements
+
+The GitHub Release Migration Script has been enhanced with the following features:
+
+1. **Robust Asset Migration**:
+   - Added retry mechanism for asset uploads (3 attempts)
+   - Added fallback to generic content type when original content type fails
+   - Better error handling with detailed error messages
+   - Added file size checks to avoid uploading empty files
+
+2. **Force Migration Option**:
+   - Added functionality to delete existing releases in target repository when force flag is used
+   - Properly handles tag name conflicts
+
+3. **Improved Error Handling**:
+   - Better exception handling throughout the script
+   - Detailed logging of error types and messages
+   - Added handling for AssertionError during asset uploads
+
+4. **File Management**:
+   - Added Windows-specific handling for "file in use" errors
+   - Scheduled files for deletion on reboot when they can't be deleted immediately
+   - Better temporary file cleanup
+
+5. **Code Organization**:
+   - Moved asset migration logic to a separate function for better maintainability
+   - Improved logging with more detailed information
+   - Added more descriptive comments
+
+### Large File Migration Support
+
+The Repository Migration Utility now includes enhanced support for large file migration from GitHub Enterprise Server (GHES) to GitHub Enterprise Cloud (GHEC):
+
+1. **Optimized Git Configuration**:
+   - Increased Git buffer sizes for large file transfers
+   - Extended timeout settings for long-running operations
+   - Configured low-speed limits to prevent connection drops
+
+2. **Two-Phase Clone Process**:
+   - Initial shallow clone to quickly get repository structure
+   - Full fetch to retrieve complete history and large objects
+   - Improved reliability for large repositories
+
+3. **Command-Line Configuration**:
+   - Customizable size threshold for large file handling
+   - Configurable chunk size for large file transfers
+   - Adjustable retry attempts for failed operations
+
+4. **Enhanced Error Handling**:
+   - Detailed error logging with decoded error messages
+   - Timeout handling for long-running operations
+   - Better cleanup procedures for failed migrations
 
 ## Contributing
 
