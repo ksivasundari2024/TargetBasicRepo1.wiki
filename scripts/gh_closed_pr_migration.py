@@ -280,6 +280,9 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
                     
                     # Process milestone for existing PR when force is enabled
                     migrate_milestone_for_pr(pr, new_pr, target_repo, options)
+                    
+                    # Count this as an existing PR that was updated
+                    already_exists_count += 1
                 else:
                     # Create PR in target repository
                     # Note: This assumes branches with same names exist in target repo
