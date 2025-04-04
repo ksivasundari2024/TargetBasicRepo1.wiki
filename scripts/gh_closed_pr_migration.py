@@ -219,12 +219,28 @@ def migrate_milestone_for_pr(source_pr, target_pr, target_repo, options):
                 
                 # Create milestone if it doesn't exist and creation is enabled
                 if not target_milestone:
-                    log_and_print(f"Milestone '{source_pr.milestone.title}' not found in target repo and creation is disabled", 'warning')
+                    # Create the milestone in the target repo
+                    try:
+                        log_and_print(f"Creating milestone '{source_pr.milestone.title}' in target repo", 'info')
+                        target_milestone = target_repo.create_milestone(
+                            title=source_pr.milestone.title,
+                            state=source_pr.milestone.state,
+                            description=source_pr.milestone.description or "",
+                            due_on=source_pr.milestone.due_on
+                        )
+                        log_and_print(f"Created milestone '{target_milestone.title}' in target repo", 'success')
+                    except Exception as e:
+                        log_and_print(f"Failed to create milestone '{source_pr.milestone.title}' in target repo: {str(e)}", 'warning')
+                        log_and_print(f"Milestone '{source_pr.milestone.title}' not found in target repo and creation failed", 'warning')
                 
                 # Apply milestone to PR
                 if target_milestone:
                     try:
-                        target_pr.edit(milestone=target_milestone)
+                        # The PyGithub library doesn't support directly setting milestone with edit()
+                        # We need to use the issue object associated with the PR instead
+                        issue_number = target_pr.number
+                        issue = target_repo.get_issue(issue_number)
+                        issue.edit(milestone=target_milestone)
                         log_and_print(f"Applied milestone '{target_milestone.title}' to PR #{target_pr.number}", 'success')
                     except Exception as e:
                         log_and_print(f"Failed to apply milestone to PR: {str(e)}", 'error')
@@ -280,6 +296,216 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
                     
                     # Process milestone for existing PR when force is enabled
                     migrate_milestone_for_pr(pr, new_pr, target_repo, options)
+                    
+                    # Migrate labels if enabled
+                    if options.get('migrate_labels', True):
+                        try:
+                            # Get source PR labels
+                            if hasattr(pr, 'get_labels'):
+                                pr_labels = list(pr.get_labels())
+                                log_and_print(f"Retrieved {len(pr_labels)} labels using get_labels() method for PR #{pr.number}", 'info')
+                            else:
+                                # Fallback to labels property if method not available
+                                pr_labels = pr.labels if hasattr(pr, 'labels') else []
+                                log_and_print(f"Retrieved {len(pr_labels)} labels using labels property for PR #{pr.number}", 'info')
+                            
+                            # Get existing labels on target PR
+                            target_pr_labels = []
+                            try:
+                                if hasattr(existing_pr, 'get_labels'):
+                                    target_pr_labels = list(existing_pr.get_labels())
+                                else:
+                                    target_pr_labels = existing_pr.labels if hasattr(existing_pr, 'labels') else []
+                                
+                                log_and_print(f"Target PR has {len(target_pr_labels)} existing labels", 'info')
+                            except Exception as e:
+                                log_and_print(f"Error retrieving target PR labels: {str(e)}", 'warning')
+                            
+                            # Create mapping of existing target labels by name for quick lookup
+                            target_pr_label_names = [label.name for label in target_pr_labels]
+                            
+                            # Process each source label
+                            labels_added = 0
+                            for label in pr_labels:
+                                try:
+                                    log_and_print(f"Processing label: {label.name} (color: {label.color})")
+                                    
+                                    # Skip if label already exists on target PR
+                                    if label.name in target_pr_label_names:
+                                        log_and_print(f"Label '{label.name}' already applied to target PR - skipping")
+                                        continue
+                                    
+                                    # Check if the label exists in target repo
+                                    target_label = None
+                                    try:
+                                        target_label = target_repo.get_label(label.name)
+                                        log_and_print(f"Label '{label.name}' already exists in target repo")
+                                    except GithubException:
+                                        log_and_print(f"Label '{label.name}' not found in target repo, creating it")
+                                        # Create the label
+                                        label_color = label.color if hasattr(label, 'color') else "ededed"  # default light gray
+                                        label_description = label.description if hasattr(label, 'description') else ""
+                                        
+                                        target_label = target_repo.create_label(
+                                            name=label.name,
+                                            color=label_color,
+                                            description=label_description
+                                        )
+                                        log_and_print(f"Created label '{label.name}' in target repository", 'success')
+                                    
+                                    # Add label to PR
+                                    if target_label:
+                                        existing_pr.add_to_labels(target_label)
+                                        labels_added += 1
+                                        log_and_print(f"Added label '{label.name}' to PR #{existing_pr.number}", 'success')
+                                except Exception as label_error:
+                                    log_and_print(f"Error processing label: {str(label_error)}", 'error')
+                            
+                            if labels_added > 0:
+                                log_and_print(f"Added {labels_added} new labels to PR #{existing_pr.number}", 'success')
+                            else:
+                                log_and_print(f"No new labels to add to PR #{existing_pr.number}", 'info')
+                        except Exception as labels_error:
+                            log_and_print(f"Error retrieving or processing labels: {str(labels_error)}", 'error')
+                    
+                    # Migrate comments if enabled
+                    if options.get('migrate_comments', True):
+                        try:
+                            # Fetch all source and target comments
+                            source_issue = source_repo.get_issue(pr.number)
+                            source_issue_comments = list(source_issue.get_comments())
+                            
+                            target_issue = target_repo.get_issue(existing_pr.number)
+                            target_issue_comments = list(target_issue.get_comments())
+                            
+                            source_review_comments = list(pr.get_comments())
+                            target_review_comments = []
+                            try:
+                                target_review_comments = list(existing_pr.get_comments())
+                            except Exception as e:
+                                log_and_print(f"Warning: Could not get review comments from target PR: {str(e)}", 'warning')
+                                
+                            source_reviews = list(pr.get_reviews())
+                            target_reviews = []
+                            try:
+                                target_reviews = list(existing_pr.get_reviews())
+                            except Exception as e:
+                                log_and_print(f"Warning: Could not get reviews from target PR: {str(e)}", 'warning')
+                            
+                            total_source_comments = len(source_issue_comments) + len(source_review_comments) + len(source_reviews)
+                            total_target_comments = len(target_issue_comments) + len(target_review_comments) + len(target_reviews)
+                            
+                            log_and_print(f"Checking for comments to migrate (source: {total_source_comments}, target: {total_target_comments})", 'info')
+                            
+                            # Track migrated comments
+                            comments_migrated = 0
+                            comments_updated = 0
+                            
+                            # 1. Migrate issue comments
+                            for comment in source_issue_comments:
+                                # Format the comment with attribution
+                                comment_body = f"*Originally commented by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n{comment.body}"
+                                comment_updated = comment.updated_at if hasattr(comment, 'updated_at') else comment.created_at
+                                
+                                # Check if this exact comment already exists in target
+                                comment_exists = False
+                                comment_needs_update = False
+                                matching_comment_id = None
+                                
+                                for target_comment in target_issue_comments:
+                                    # If username is in the comment body and comment body contains the original text
+                                    if comment.user.login in target_comment.body and comment.body in target_comment.body:
+                                        comment_exists = True
+                                        matching_comment_id = target_comment.id
+                                        
+                                        # Check if comment was updated after the target comment was created
+                                        target_comment_created = target_comment.created_at if hasattr(target_comment, 'created_at') else None
+                                        if target_comment_created and comment_updated and comment_updated > target_comment_created:
+                                            comment_needs_update = True
+                                        break
+                                
+                                if not comment_exists:
+                                    # New comment, add it to target PR
+                                    try:
+                                        existing_pr.create_issue_comment(comment_body)
+                                        comments_migrated += 1
+                                        time.sleep(0.5)  # Prevent rate limiting
+                                    except Exception as e:
+                                        log_and_print(f"Error migrating issue comment: {str(e)}", 'warning')
+                                elif comment_needs_update:
+                                    # Comment exists but was updated, add a new comment with update notice
+                                    try:
+                                        updated_comment_body = f"**[UPDATED]** *Originally commented by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}, updated on {comment_updated.strftime('%Y-%m-%d')}:*\n\n{comment.body}"
+                                        existing_pr.create_issue_comment(updated_comment_body)
+                                        comments_updated += 1
+                                        time.sleep(0.5)  # Prevent rate limiting
+                                    except Exception as e:
+                                        log_and_print(f"Error updating issue comment: {str(e)}", 'warning')
+                            
+                            # 2. Migrate review comments
+                            for comment in source_review_comments:
+                                # Format the comment with attribution and file/line information
+                                comment_body = (
+                                    f"*Originally review comment by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n"
+                                    f"**File:** {comment.path}\n"
+                                    f"**Line:** {comment.line}\n\n"
+                                    f"{comment.body}"
+                                )
+                                comment_updated = comment.updated_at if hasattr(comment, 'updated_at') else comment.created_at
+                                
+                                # Check if this review comment already exists in target
+                                comment_exists = False
+                                for target_comment in target_issue_comments:
+                                    if (comment.user.login in target_comment.body and 
+                                        comment.path in target_comment.body and 
+                                        comment.body in target_comment.body):
+                                        comment_exists = True
+                                        break
+                                
+                                if not comment_exists:
+                                    # New review comment, add it as an issue comment (can't add as review comment easily)
+                                    try:
+                                        existing_pr.create_issue_comment(comment_body)
+                                        comments_migrated += 1
+                                        time.sleep(0.5)  # Prevent rate limiting
+                                    except Exception as e:
+                                        log_and_print(f"Error migrating review comment: {str(e)}", 'warning')
+                            
+                            # 3. Migrate reviews
+                            for review in source_reviews:
+                                if review.body and review.body.strip():  # Only migrate reviews with body content
+                                    review_state = review.state if hasattr(review, 'state') else "UNKNOWN"
+                                    comment_body = (
+                                        f"*Originally reviewed by {review.user.login} on {review.submitted_at.strftime('%Y-%m-%d')}:*\n\n"
+                                        f"**Review state:** {review_state}\n\n"
+                                        f"{review.body}"
+                                    )
+                                    
+                                    # Check if this review already exists in target
+                                    review_exists = False
+                                    for target_comment in target_issue_comments:
+                                        if (review.user.login in target_comment.body and 
+                                            review_state in target_comment.body and 
+                                            review.body in target_comment.body):
+                                            review_exists = True
+                                            break
+                                    
+                                    if not review_exists:
+                                        # New review, add it as issue comment
+                                        try:
+                                            existing_pr.create_issue_comment(comment_body)
+                                            comments_migrated += 1
+                                            time.sleep(0.5)  # Prevent rate limiting
+                                        except Exception as e:
+                                            log_and_print(f"Error migrating review: {str(e)}", 'warning')
+                            
+                            if comments_migrated > 0 or comments_updated > 0:
+                                log_and_print(f"Migrated {comments_migrated} new comments and updated {comments_updated} existing comments for PR #{existing_pr.number}", 'success')
+                            else:
+                                log_and_print(f"No new or updated comments to migrate for PR #{existing_pr.number}", 'info')
+                                
+                        except Exception as e:
+                            log_and_print(f"Error checking or migrating comments: {str(e)}", 'error')
                     
                     # Count this as an existing PR that was updated
                     already_exists_count += 1
@@ -355,6 +581,95 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
                         # Process milestone for newly created PR
                         migrate_milestone_for_pr(pr, new_pr, target_repo, options)
                         
+                        # Migrate comments
+                        comments_migrated = 0
+                        
+                        # First migrate issue comments
+                        log_and_print(f"Migrating issue comments for PR #{pr.number}", 'info')
+                        try:
+                            # Use get_comments from the issue object to make sure we get ALL comments, including those added after closure
+                            # This is important because PR.get_issue_comments() might not capture all comments in some cases
+                            source_issue = source_repo.get_issue(pr.number)
+                            issue_comments = list(source_issue.get_comments())
+                            log_and_print(f"Found {len(issue_comments)} issue comments to migrate", 'info')
+                            
+                            for comment in issue_comments:
+                                try:
+                                    comment_body = f"*Originally commented by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n{comment.body}"
+                                    new_pr.create_issue_comment(comment_body)
+                                    comments_migrated += 1
+                                    # Add a small delay to prevent rate limiting
+                                    time.sleep(0.5)
+                                except Exception as e:
+                                    log_and_print(f"Error migrating issue comment: {str(e)}", 'warning')
+                        except Exception as e:
+                            log_and_print(f"Error getting issue comments: {str(e)}", 'warning')
+                        
+                        # Then migrate review comments
+                        log_and_print(f"Migrating review comments for PR #{pr.number}", 'info')
+                        try:
+                            review_comments = list(pr.get_comments())
+                            log_and_print(f"Found {len(review_comments)} review comments to migrate", 'info')
+                            
+                            for comment in review_comments:
+                                try:
+                                    # Review comments need to be added as issue comments since we can't add them to specific lines
+                                    comment_body = (
+                                        f"*Originally review comment by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n"
+                                        f"**File:** {comment.path}\n"
+                                        f"**Line:** {comment.line}\n\n"
+                                        f"{comment.body}"
+                                    )
+                                    new_pr.create_issue_comment(comment_body)
+                                    comments_migrated += 1
+                                    # Add a small delay to prevent rate limiting
+                                    time.sleep(0.5)
+                                except Exception as e:
+                                    log_and_print(f"Error migrating review comment: {str(e)}", 'warning')
+                        except Exception as e:
+                            log_and_print(f"Error getting review comments: {str(e)}", 'warning')
+                            
+                        # Finally migrate reviews themselves
+                        log_and_print(f"Migrating reviews for PR #{pr.number}", 'info')
+                        try:
+                            reviews = list(pr.get_reviews())
+                            log_and_print(f"Found {len(reviews)} reviews to migrate", 'info')
+                            
+                            for review in reviews:
+                                try:
+                                    if review.body and review.body.strip():  # Only migrate reviews with body content
+                                        review_state = review.state if hasattr(review, 'state') else "UNKNOWN"
+                                        comment_body = (
+                                            f"*Originally reviewed by {review.user.login} on {review.submitted_at.strftime('%Y-%m-%d')}:*\n\n"
+                                            f"**Review state:** {review_state}\n\n"
+                                            f"{review.body}"
+                                        )
+                                        
+                                        # Check if this review already exists in target
+                                        review_exists = False
+                                        for target_comment in target_issue_comments:
+                                            if (review.user.login in target_comment.body and 
+                                                review_state in target_comment.body and 
+                                                review.body in target_comment.body):
+                                                review_exists = True
+                                                break
+                                        
+                                        if not review_exists:
+                                            # New review, add it as issue comment
+                                            try:
+                                                new_pr.create_issue_comment(comment_body)
+                                                comments_migrated += 1
+                                                # Add a small delay to prevent rate limiting
+                                                time.sleep(0.5)
+                                            except Exception as e:
+                                                log_and_print(f"Error migrating review: {str(e)}", 'warning')
+                                except Exception as e:
+                                    log_and_print(f"Error migrating review: {str(e)}", 'warning')
+                        except Exception as e:
+                            log_and_print(f"Error getting reviews: {str(e)}", 'warning')
+                        
+                        log_and_print(f"Migrated {comments_migrated} comments to PR #{new_pr.number}", 'success')
+                        
                         # Migrate labels
                         try:
                             if hasattr(pr, 'get_labels'):
@@ -394,20 +709,6 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
                                     log_and_print(f"Error processing label: {str(label_error)}", 'error')
                         except Exception as labels_error:
                             log_and_print(f"Error retrieving or processing labels: {str(labels_error)}", 'error')
-                        
-                        # Migrate comments
-                        comments_migrated = 0
-                        for comment in pr.get_issue_comments():
-                            try:
-                                comment_body = f"*Originally commented by {comment.user.login} on {comment.created_at.strftime('%Y-%m-%d')}:*\n\n{comment.body}"
-                                new_pr.create_issue_comment(comment_body)
-                                comments_migrated += 1
-                                # Add a small delay to prevent rate limiting
-                                time.sleep(0.5)
-                            except Exception as e:
-                                log_and_print(f"Error migrating comment: {str(e)}", 'warning')
-                        
-                        log_and_print(f"Migrated {comments_migrated} comments to PR #{new_pr.number}")
                         
                         migration_count += 1
                         
