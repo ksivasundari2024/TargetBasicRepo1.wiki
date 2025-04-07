@@ -656,7 +656,7 @@ if __name__ == "__main__":
     VISIBILITY_MAPPING = {
         'private': 'private',
         'internal': 'internal',
-        'public': 'internal'  # Map public repos to internal in target
+        'public': 'public'  
     }
 
     ### Specific hardcoded values to be cleaned up 

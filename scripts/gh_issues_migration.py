@@ -1,24 +1,3 @@
-#!/usr/bin/env python3
-"""
-GitHub Issues Migration Utility
-
-This script migrates all issues from source repositories to target repositories.
-It preserves issue metadata such as title, description, labels, comments, and states.
-It also notes original assignees in the issue description.
-
-Usage:
-    python gh_issues_migration.py -r <repo_file> -o <output_folder> -st <source_token_env> -dt <target_token_env> [-sc <source_cert_path>] [-tc <target_cert_path>] [-d <delimiter>]
-
-Arguments:
-    -r, --repo_file: Path to the file containing repository mappings (source::target format)
-    -o, --output_folder: Path to the folder where logs will be saved
-    -st, --source_token_env: Environment variable name for the source GitHub token
-    -dt, --target_token_env: Environment variable name for the target GitHub token
-    -sc, --source_cert_path: Optional path to the source GitHub certificate
-    -tc, --target_cert_path: Optional path to the target GitHub certificate
-    -d, --delimiter: Delimiter used in the input file (default: '::')
-"""
-
 import os
 import csv
 import time
@@ -42,9 +21,7 @@ SOURCE_VERIFY_SSL = False
 TARGET_VERIFY_SSL = False
 
 # Global variables for API URLs
-GH_SOURCE_BASE_URL = "https://github.com"
 GH_SOURCE_BASE_API_URL = "https://api.github.com"
-GH_TARGET_BASE_URL = "https://github.com"
 GH_TARGET_BASE_API_URL = "https://api.github.com"
 
 # Repository input file delimiter
@@ -87,8 +64,8 @@ def print_migration_header(repo_name, phase="Starting Issues Migration", counter
     # Print the formatted header
     print(f"\n{border}")
     print(f"  {counter_display} {phase_display}")
-    print(f"  📦 Repository: {repo_display}")
-    print(f"  🕒 Time: {timestamp}")
+    print(f"  Repository: {repo_display}")
+    print(f"  Time: {timestamp}")
     print(f"{border}\n")
 
 def log_and_print(message, log_level='info'):
@@ -267,7 +244,7 @@ def migrate_issue_assignees(source_issue, target_issue, target_repo):
         log_and_print(f"...Error handling assignees for issue #{source_issue.number}: {e}", "error")
         return "failed"
 
-def migrate_issues(gh_source, gh_target, source_repo_name, target_repo_name):
+def migrate_issues(gh_source, gh_target, source_repo_name, target_repo_name, options=None):
     """Migrate issues from source repository to target repository.
     
     Args:
@@ -275,10 +252,17 @@ def migrate_issues(gh_source, gh_target, source_repo_name, target_repo_name):
         gh_target: Target GitHub client
         source_repo_name: Source repository name
         target_repo_name: Target repository name
+        options: Dictionary of migration options
         
     Returns:
         Tuple of (total_issues, migrated_issues, failed_issues, labels_status, comments_status, assignees_status)
     """
+    # Initialize options if not provided
+    if options is None:
+        options = {}
+        
+    force = options.get('force', False)
+    
     log_and_print(f"...Starting issues migration from {source_repo_name} to {target_repo_name}")
     
     try:
@@ -288,15 +272,24 @@ def migrate_issues(gh_source, gh_target, source_repo_name, target_repo_name):
         
         # Get all issues from source repository (includes both open and closed)
         source_issues = list(source_repo.get_issues(state="all"))
+        
+        # Filter out pull requests (in the GitHub API, PRs have a non-None pull_request attribute)
+        source_issues = [issue for issue in source_issues if not issue.pull_request]
         total_issues = len(source_issues)
         
         if total_issues == 0:
             log_and_print(f"...No issues found in source repository {source_repo_name}")
             return 0, 0, 0, "no_issues", "no_issues", "no_issues"
         
-        log_and_print(f"...Found {total_issues} issues in source repository {source_repo_name}")
+        log_and_print(f"...Found {total_issues} issues (excluding PRs) in source repository {source_repo_name}")
+        
+        # Get existing issues from target repository to check for duplicates
+        existing_issues = list(target_repo.get_issues(state="all"))
+        existing_issue_titles = {issue.title.strip(): issue for issue in existing_issues}
         
         migrated_count = 0
+        skipped_count = 0
+        updated_count = 0
         failed_count = 0
         labels_status = "mixed"
         comments_status = "mixed"
@@ -304,16 +297,33 @@ def migrate_issues(gh_source, gh_target, source_repo_name, target_repo_name):
         
         for issue in source_issues:
             try:
+                # Check if issue with the same title already exists
+                existing_issue = None
+                if issue.title.strip() in existing_issue_titles:
+                    existing_issue = existing_issue_titles[issue.title.strip()]
+                    
+                    if not force:
+                        log_and_print(f"...Skipping issue '{issue.title}' - already exists as #{existing_issue.number} in target repository", "warning")
+                        skipped_count += 1
+                        continue
+                    else:
+                        log_and_print(f"...Updating existing issue #{existing_issue.number}: '{issue.title}' (force flag enabled)", "warning")
+                
                 # Format issue body to include original information
                 issue_body = f"**Original issue #{issue.number} by @{issue.user.login} on {issue.created_at.strftime('%Y-%m-%d %H:%M:%S')}**\n\n{issue.body or ''}"
                 
-                # Create the issue in target repository
-                target_issue = target_repo.create_issue(
-                    title=issue.title,
-                    body=issue_body
-                )
-                
-                log_and_print(f"...Created issue #{target_issue.number} in target repository {target_repo_name}")
+                if existing_issue and force:
+                    # Update existing issue
+                    existing_issue.edit(body=issue_body)
+                    target_issue = existing_issue
+                    updated_count += 1
+                else:
+                    # Create a new issue
+                    target_issue = target_repo.create_issue(
+                        title=issue.title,
+                        body=issue_body
+                    )
+                    log_and_print(f"...Created issue #{target_issue.number} in target repository {target_repo_name}")
                 
                 # Migrate labels
                 label_status = migrate_issue_labels(issue, target_issue, target_repo)
@@ -328,30 +338,27 @@ def migrate_issues(gh_source, gh_target, source_repo_name, target_repo_name):
                 if issue.state == "closed":
                     target_issue.edit(state="closed")
                     log_and_print(f"...Closed issue #{target_issue.number} to match original state")
+                elif issue.state == "open" and target_issue.state == "closed" and force:
+                    # Reopen the issue if the source is open and target was closed
+                    target_issue.edit(state="open")
+                    log_and_print(f"...Reopened issue #{target_issue.number} to match original state")
                 
-                migrated_count += 1
-                
-                # Track status of secondary elements
-                if labels_status == "mixed" and label_status == "success":
-                    labels_status = "success"
-                elif labels_status == "mixed" and label_status == "failed":
-                    labels_status = "partial"
-                
-                if comments_status == "mixed" and comment_status == "success":
-                    comments_status = "success"
-                elif comments_status == "mixed" and ("failed" in comment_status or "partial" in comment_status):
-                    comments_status = "partial"
-                
-                if assignees_status == "mixed" and assignee_status == "noted_in_body":
-                    assignees_status = "noted_in_body"
-                
+                if not existing_issue or not force:
+                    migrated_count += 1
             except Exception as e:
                 log_and_print(f"...Error migrating issue #{issue.number}: {e}", "error")
                 failed_count += 1
         
         # Final summary
-        log_and_print(f"...Issues migration completed: {migrated_count}/{total_issues} successfully migrated", 
-                     "success" if migrated_count == total_issues else "info")
+        log_and_print(f"...Issues migration summary for {source_repo_name} -> {target_repo_name}:")
+        log_and_print(f"...Total issues: {total_issues}")
+        log_and_print(f"...Successfully migrated: {migrated_count}")
+        if updated_count > 0:
+            log_and_print(f"...Updated (with --force): {updated_count}", "warning")
+        if skipped_count > 0:
+            log_and_print(f"...Skipped (already exist): {skipped_count}", "warning")
+        if failed_count > 0:
+            log_and_print(f"...Failed to migrate: {failed_count}", "error")
         
         return total_issues, migrated_count, failed_count, labels_status, comments_status, assignees_status
     
@@ -370,6 +377,7 @@ def main():
     parser.add_argument('-sc', '--source_cert_path', type=str, help="Path/location with filename of the Source GHES Certificate")
     parser.add_argument('-tc', '--target_cert_path', type=str, help="Path/location with filename of the Target GHEC Certificate")
     parser.add_argument('-d', '--delimiter', type=str, default='::', help="Delimiter used in the input file (default: '::')")
+    parser.add_argument('--force', action='store_true', help="Force update of existing issues in the target repository")
     args = parser.parse_args()
     
     # Get the migration input filename from the argument
@@ -413,10 +421,6 @@ def main():
     SOURCE_VERIFY_SSL = args.source_cert_path if args.source_cert_path else False
     TARGET_VERIFY_SSL = args.target_cert_path if args.target_cert_path else False
     
-    # GitHub API base URLs
-    gh_source_base_api_url = "https://api.github.com"  # Default GitHub API URL
-    gh_target_base_api_url = "https://api.github.com"  # Default GitHub API URL
-    
     try:
         # Suppress all warnings during GitHub client initialization
         with warnings.catch_warnings():
@@ -454,19 +458,24 @@ def main():
         return
     
     count = 1
-    for source_org_repo_name, target_org_repo_name in repo_mappings:
-        print_migration_header(source_org_repo_name, phase="Starting Issues Migration", counter=count)
+    for repo_pair in repo_mappings:
+        print_migration_header(repo_pair[0], phase="Starting Issues Migration", counter=count)
         
         try:
+            # Create options dictionary
+            options = {
+                'force': args.force
+            }
+            
             # Migrate issues from source to target repository
             total_issues, migrated_issues, failed_issues, labels_status, comments_status, assignees_status = \
-                migrate_issues(gh_source, gh_target, source_org_repo_name, target_org_repo_name)
+                migrate_issues(gh_source, gh_target, repo_pair[0], repo_pair[1], options)
             
             # Write migration summary
             write_migration_summary(
                 migration_summary_file_path,
-                source_org_repo_name,
-                target_org_repo_name,
+                repo_pair[0],
+                repo_pair[1],
                 total_issues,
                 migrated_issues,
                 failed_issues,
@@ -475,9 +484,9 @@ def main():
                 assignees_status
             )
             
-            log_and_print(f"... END ({count})...Issues migration completed for source repo '{source_org_repo_name}' to Target repo '{target_org_repo_name}' ...")
+            log_and_print(f"... END ({count})...Issues migration completed for source repo '{repo_pair[0]}' to Target repo '{repo_pair[1]}' ...")
         except Exception as e:
-            log_and_print(f"...Error while processing repository pair '{source_org_repo_name}' to '{target_org_repo_name}': {e}...", "error")
+            log_and_print(f"...Error while processing repository pair '{repo_pair[0]}' to '{repo_pair[1]}': {e}...", "error")
         
         count += 1
         log_and_print(f"..........................................................................................................")
