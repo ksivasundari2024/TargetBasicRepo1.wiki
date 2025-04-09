@@ -224,7 +224,6 @@ def migrate_milestone_for_pr(source_pr, target_pr, target_repo, options):
 
 def migrate_open_pull_requests(source_repo_path, target_repo_path, source_client, target_client, options):
     """Migrate open pull requests from source repository to target repository.
-    
     Args:
         source_repo_path: Source repository path (org/repo)
         target_repo_path: Target repository path (org/repo)
@@ -275,7 +274,7 @@ def migrate_open_pull_requests(source_repo_path, target_repo_path, source_client
                         try:
                             target_repo.get_branch(pr.head.ref)
                         except GithubException:
-                            if options.get('create_missing_branches', False):
+                            if not options.get('skip_create_missing_branches', False):
                                 if not create_branch_if_missing(target_repo, pr.head.ref, pr.head.sha):
                                     log_and_print(f"Source branch {pr.head.ref} could not be created in target repository", 'error')
                                     error_count += 1
@@ -430,15 +429,19 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
         pull_requests = source_repo.get_pulls(state="closed")
         log_and_print(f"Found {pull_requests.totalCount} closed pull requests to migrate from {source_repo_path}")
         
+        # Convert to list and sort by closed_at date (oldest first)
+        sorted_pull_requests = sorted(list(pull_requests), key=lambda pr: pr.closed_at)
+        log_and_print(f"Sorted {len(sorted_pull_requests)} closed pull requests by closing date (oldest first)")
+        
         # Initialize counters
         migration_count = 0
         already_exists_count = 0
         error_count = 0
         
-        # Process each PR
-        for pr in pull_requests:
+        # Process each PR in order of closing date
+        for pr in sorted_pull_requests:
             try:
-                log_and_print(f"Processing Closed PR #{pr.number}: {pr.title}")
+                log_and_print(f"Processing Closed PR #{pr.number}: {pr.title} (closed on {pr.closed_at.strftime('%Y-%m-%d %H:%M:%S')})")
                 
                 # Check if PR already exists in target by title (basic check)
                 existing_prs = list(target_repo.get_pulls(state='all', head=f"{target_repo.owner.login}:{pr.head.ref}", base=pr.base.ref))
@@ -600,7 +603,7 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
                         try:
                             target_repo.get_branch(pr.head.ref)
                         except GithubException:
-                            if options.get('create_missing_branches', False):
+                            if not options.get('skip_create_missing_branches', False):
                                 if not create_branch_if_missing(target_repo, pr.head.ref, pr.head.sha):
                                     log_and_print(f"Source branch {pr.head.ref} could not be created in target repository", 'error')
                                     error_count += 1
@@ -761,6 +764,17 @@ def migrate_closed_pull_requests(source_repo_path, target_repo_path, source_clie
                             
                             log_and_print(f"Migrated {comments_migrated} comments to PR #{new_pr.number}")
                         
+                        # Delete the branch after the closed PR is created if option is enabled
+                        if not options.get('skip_create_missing_branches', False):
+                            try:
+                                # Branch reference format must be refs/heads/branch_name
+                                branch_ref = f"refs/heads/{pr.head.ref}"
+                                target_repo.get_git_ref(branch_ref.replace('refs/', '')).delete()
+                                log_and_print(f"Deleted branch '{pr.head.ref}' after PR #{new_pr.number} was migrated and closed", 'success')
+                            except Exception as branch_error:
+                                log_and_print(f"Error deleting branch '{pr.head.ref}': {str(branch_error)}", 'warning')
+                                # Continue with migration regardless of branch deletion success
+                        
                         migration_count += 1
                         
                     except GithubException as e:
@@ -799,7 +813,7 @@ def main():
     parser.add_argument('-tc', '--target_cert_path', type=str, help="Path/location with filename of the Target Certificate")
     parser.add_argument('-o', '--output_folder', type=str, default='./output', help="Output folder for logs")
     parser.add_argument('-f', '--force', action='store_true', help="Force update of existing PRs")
-    parser.add_argument('--create_missing_branches', action='store_true', help="Create missing branches in target repo")
+    parser.add_argument('--skip_create_missing_branches', action='store_true', help="Skip creating missing branches in target repo (by default, branches will be created and branches for closed PRs will be deleted after migration)")
     parser.add_argument('--skip_labels', action='store_true', help="Skip label migration")
     parser.add_argument('--skip_milestones', action='store_true', help="Skip milestone migration")
     parser.add_argument('--skip_open_prs', action='store_true', help="Skip migrating open PRs")
@@ -872,7 +886,7 @@ def main():
     # Set up migration options
     options = {
         'force': args.force,
-        'create_missing_branches': args.create_missing_branches,
+        'skip_create_missing_branches': args.skip_create_missing_branches,
         'migrate_labels': not args.skip_labels,
         'migrate_milestones': not args.skip_milestones,
         'migrate_comments': True,  # Always migrate comments
