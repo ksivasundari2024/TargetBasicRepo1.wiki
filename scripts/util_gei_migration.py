@@ -143,7 +143,7 @@ def check_and_delete_target_repo(target_repo):
         log_and_print(f"Error checking/deleting target repository {target_repo}: {str(e)}", "error")
         return False
 
-def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=True, force=False, lock_source_repo=False):
+def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=True, force=False, lock_source_repo=False, ghes_api_url=None, skip_ssl_verification=False):
     """Run GitHub Enterprise Importer migration from source to target repository.
     
     Args:
@@ -153,6 +153,8 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
         queue_only: If True, only queue the migration and don't wait for it to complete
         force: If True, delete the target repository if it already exists
         lock_source_repo: If True, lock the source repository during migration
+        ghes_api_url: GitHub Enterprise Server API URL if using GHES as source
+        skip_ssl_verification: Skip SSL verification for GHES with self-signed certificates
         
     Returns:
         Migration ID if successful, None if failed
@@ -188,10 +190,16 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
         if queue_only:
             cmd.append("--queue-only")
             
-        # GHES-specific flags (these will be ignored if environment variables aren't set)
-        if os.environ.get("GH_SOURCE_URL"):
+        # GHES-specific flags
+        if ghes_api_url:
             # Using a GHES source
-            log_and_print(f"Using GHES source at {os.environ.get('GH_SOURCE_URL')}", "info")
+            log_and_print(f"Using GHES source at {ghes_api_url}", "info")
+            cmd.extend(["--ghes-api-url", ghes_api_url])
+            
+            # Add SSL verification skip flag if set
+            if skip_ssl_verification:
+                cmd.append("--skip-ssl-verification")
+                log_and_print("SSL verification for GHES is disabled", "info")
         
         # Add lock-source-repo flag if explicitly requested (disabled by default)
         if lock_source_repo:
@@ -282,24 +290,15 @@ def wait_for_migration(migration_id):
 def main():
     # Parse command line arguments
     parser = argparse.ArgumentParser(description="GitHub Enterprise Importer Migration Utility")
-    parser.add_argument("-r", "--repo_file", type=str, required=True, 
-                        help="Path to the file containing repository mappings (format: source-org/repo::target-org/repo)")
-    parser.add_argument("-o", "--output_folder", type=str, default="./output", 
-                        help="Path to the folder where migration logs will be saved (default: './output')")
-    parser.add_argument("-v", "--visibility", type=str, choices=["public", "private", "internal", "auto"], default="auto",
-                        help="Default visibility for target repositories (default: auto = use visibility mapping)")
-    parser.add_argument("--no-queue", action="store_true", 
-                        help="Execute migrations immediately instead of queuing them")
-    parser.add_argument("--enable-octoshift-logs", action="store_true", 
-                        help="Enable detailed octoshift logs for debugging")
-    parser.add_argument("--ghes-url", type=str,
-                        help="GitHub Enterprise Server URL (e.g., https://github.example.com) for GHES migrations")
-    parser.add_argument("--skip-ssl-verification", action="store_true",
-                        help="Skip SSL verification for GHES with self-signed certificates")
-    parser.add_argument("--force", action="store_true",
-                        help="Force migration even if target repository already exists (will delete existing target repository)")
-    parser.add_argument("--lock-source-repo", action="store_true",
-                        help="Lock source repository during migration (prevents writes to the source repository)")
+    parser.add_argument("-r", "--repo_file", type=str, required=True, help="Path to the file containing repository mappings (format: source-org/repo::target-org/repo)")
+    parser.add_argument("-o", "--output_folder", type=str, default="./output", help="Path to the folder where migration logs will be saved (default: './output')")
+    parser.add_argument("-v", "--visibility", type=str, choices=["public", "private", "internal", "auto"], default="auto", help="Default visibility for target repositories (default: auto = use visibility mapping)")
+    parser.add_argument("--no-queue", action="store_true", help="Execute migrations immediately instead of queuing them")
+    parser.add_argument("--enable-octoshift-logs", action="store_true", help="Enable detailed octoshift logs for debugging")
+    parser.add_argument("--ghes_api_url", type=str, help="GitHub Enterprise Server API URL (e.g., https://github.example.com/api/v3) for GHES migrations")
+    parser.add_argument("--skip-ssl-verification", action="store_true", help="Skip SSL verification for GHES with self-signed certificates")
+    parser.add_argument("--force", action="store_true", help="Force migration even if target repository already exists (will delete existing target repository)")
+    parser.add_argument("--lock-source-repo", action="store_true", help="Lock source repository during migration (prevents writes to the source repository)")
     args = parser.parse_args()
     
     # Check if GH_PAT environment variable is set
@@ -313,26 +312,17 @@ def main():
         # Ensure GH_SOURCE_PAT is also set
         if not os.environ.get("GH_SOURCE_PAT"):
             # For GitHub.com -> GitHub.com migrations, GH_PAT can be used for both
-            if not args.ghes_url:
+            if not args.ghes_api_url:
                 os.environ["GH_SOURCE_PAT"] = os.environ.get("GH_PAT")
                 log_and_print("GH_SOURCE_PAT not found. Using GH_PAT value for source authentication.", "info")
             else:
                 log_and_print("ERROR: When migrating from GHES, GH_SOURCE_PAT must be set to a valid GitHub Enterprise Server PAT.", "error")
                 sys.exit(1)
         else:
-            if args.ghes_url:
-                log_and_print(f"GH_SOURCE_PAT will be used for GHES authentication at {args.ghes_url}", "success")
+            if args.ghes_api_url:
+                log_and_print(f"GH_SOURCE_PAT will be used for GHES authentication at {args.ghes_api_url}", "success")
             else:
                 log_and_print("GH_SOURCE_PAT environment variable is set and will be used for source authentication.", "success")
-    
-    # Handle GHES-specific environment variables
-    if args.ghes_url:
-        os.environ["GH_SOURCE_URL"] = args.ghes_url
-        log_and_print(f"Using GitHub Enterprise Server at {args.ghes_url} as source", "info")
-        
-        if args.skip_ssl_verification:
-            os.environ["GH_SKIP_SOURCE_TLS_VERIFY"] = "1"
-            log_and_print("SSL verification for GHES is disabled. Only use this for trusted servers with self-signed certificates.", "warning")
     
     # Create output directory if it doesn't exist
     output_folder = Path(args.output_folder).resolve()  # Get absolute path
@@ -389,7 +379,9 @@ def main():
             visibility=visibility,
             queue_only=not args.no_queue,
             force=args.force,
-            lock_source_repo=args.lock_source_repo
+            lock_source_repo=args.lock_source_repo,
+            ghes_api_url=args.ghes_api_url,
+            skip_ssl_verification=args.skip_ssl_verification
         )
         
         if migration_id:
