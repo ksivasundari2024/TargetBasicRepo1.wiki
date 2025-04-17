@@ -143,7 +143,7 @@ def check_and_delete_target_repo(target_repo):
         log_and_print(f"Error checking/deleting target repository {target_repo}: {str(e)}", "error")
         return False
 
-def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=True, force=False, lock_source_repo=False, ghes_api_url=None, skip_ssl_verification=False, aws_bucket_name=None, aws_access_key=None, aws_secret_key=None, aws_session_token=None, aws_region=None):
+def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=True, force=False, lock_source_repo=False, ghes_api_url=None, skip_ssl_verification=False, aws_bucket_name=None, aws_access_key=None, aws_secret_key=None, aws_session_token=None, aws_region=None, source_token=None, target_token=None):
     """Run GitHub Enterprise Importer migration from source to target repository.
     
     Args:
@@ -160,6 +160,8 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
         aws_secret_key: If uploading to S3, the AWS secret key
         aws_session_token: If using AWS, the AWS session token
         aws_region: If using AWS, the AWS region
+        source_token: Source GitHub personal access token
+        target_token: Target GitHub personal access token
         
     Returns:
         Migration ID if successful, None if failed
@@ -174,6 +176,15 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
         
         # Construct the GEI migration command
         cmd = ["gh", "gei", "migrate-repo"]
+        
+        # Add GitHub tokens if provided
+        if source_token:
+            cmd.extend(["--github-source-pat", source_token])
+            log_and_print("Using provided source PAT for authentication", "info")
+            
+        if target_token:
+            cmd.extend(["--github-target-pat", target_token])
+            log_and_print("Using provided target PAT for authentication", "info")
         
         # Source repository parameters
         cmd.extend(["--github-source-org", source_org])
@@ -262,7 +273,6 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
             else:
                 # If we can't identify the specific error, show the full output
                 log_and_print(f"Error output: {stdout}\n{stderr}", "error")
-                
             return None
         
         # Extract migration ID using regex - look in both stdout and stderr
@@ -317,42 +327,68 @@ def main():
     parser.add_argument("-o", "--output_folder", type=str, default="./output", help="Path to the folder where migration logs will be saved (default: './output')")
     parser.add_argument("-v", "--visibility", type=str, choices=["public", "private", "internal", "auto"], default="auto", help="Default visibility for target repositories (default: auto = use visibility mapping)")
     parser.add_argument("--no-queue", action="store_true", help="Execute migrations immediately instead of queuing them")
+    parser.add_argument("--enable-octoshift-logs", action="store_true", help="Enable detailed octoshift logs for debugging")
     parser.add_argument("--ghes_api_url", type=str, help="GitHub Enterprise Server API URL (e.g., https://github.example.com/api/v3) for GHES migrations")
     parser.add_argument("--skip-ssl-verification", action="store_true", help="Skip SSL verification for GHES with self-signed certificates")
     parser.add_argument("--force", action="store_true", help="Force migration even if target repository already exists (will delete existing target repository)")
     parser.add_argument("--lock-source-repo", action="store_true", help="Lock source repository during migration (prevents writes to the source repository)")
-    parser.add_argument("--enable-octoshift-logs", action="store_true", help="Enable detailed octoshift logs for debugging")
+    # Add token environment variable parameters
+    parser.add_argument('-st', '--source_token_env', type=str, help="Environment variable name for Source GitHub personal access token")
+    parser.add_argument('-tt', '--target_token_env', type=str, help="Environment variable name for Destination GitHub personal access token")
     # Add AWS blob storage options
     parser.add_argument("--aws_bucket_name", type=str, help="If using AWS, the name of the S3 bucket to upload the data archives to")
     parser.add_argument("--aws_access_key", type=str, help="If uploading to S3, the AWS access key. If not provided, it will be read from AWS_ACCESS_KEY_ID environment variable")
     parser.add_argument("--aws_secret_key", type=str, help="If uploading to S3, the AWS secret key. If not provided, it will be read from AWS_SECRET_ACCESS_KEY environment variable")
     parser.add_argument("--aws_session_token", type=str, help="If using AWS, the AWS session token. If not provided, it will be read from AWS_SESSION_TOKEN environment variable")
     parser.add_argument("--aws_region", type=str, help="If using AWS, the AWS region. If not provided, it will be read from AWS_REGION environment variable")
-    
     args = parser.parse_args()
     
-    # Check if GH_PAT environment variable is set
-    if not os.environ.get("GH_PAT"):
-        log_and_print("GH_PAT environment variable must be set to a valid GitHub Personal Access Token with the appropriate scopes.", "error")
-        log_and_print("For more information see https://docs.github.com/en/migrations/using-github-enterprise-importer/preparing-to-migrate-with-github-enterprise-importer/managing-access-for-github-enterprise-importer#creating-a-personal-access-token-for-github-enterprise-importer", "error")
-        sys.exit(1)
-    else:
-        log_and_print("GH_PAT environment variable is set and will be used to authenticate to GitHub.", "success")
-        
-        # Ensure GH_SOURCE_PAT is also set
-        if not os.environ.get("GH_SOURCE_PAT"):
-            # For GitHub.com -> GitHub.com migrations, GH_PAT can be used for both
-            if not args.ghes_api_url:
-                os.environ["GH_SOURCE_PAT"] = os.environ.get("GH_PAT")
-                log_and_print("GH_SOURCE_PAT not found. Using GH_PAT value for source authentication.", "info")
-            else:
-                log_and_print("ERROR: When migrating from GHES, GH_SOURCE_PAT must be set to a valid GitHub Enterprise Server PAT.", "error")
-                sys.exit(1)
+    # Initialize variables for tokens
+    source_token = None
+    target_token = None
+    
+    # Handle token environment variables if specified
+    if args.source_token_env:
+        source_token = os.getenv(args.source_token_env)
+        if not source_token:
+            log_and_print(f"Environment variable '{args.source_token_env}' not set or empty", "error")
+            sys.exit(1)
+        log_and_print(f"Using source token from environment variable {args.source_token_env}", "info")
+    
+    if args.target_token_env:
+        target_token = os.getenv(args.target_token_env)
+        if not target_token:
+            log_and_print(f"Environment variable '{args.target_token_env}' not set or empty", "error")
+            sys.exit(1)
+        log_and_print(f"Using target token from environment variable {args.target_token_env}", "info")
+    
+    # If no specific token environment variables were provided, check for GH_PAT and GH_SOURCE_PAT
+    if not args.source_token_env and not args.target_token_env:
+        # Check if GH_PAT environment variable is set
+        if not os.environ.get("GH_PAT"):
+            log_and_print("GH_PAT environment variable must be set to a valid GitHub Personal Access Token with the appropriate scopes.", "error")
+            log_and_print("For more information see https://docs.github.com/en/migrations/using-github-enterprise-importer/preparing-to-migrate-with-github-enterprise-importer/managing-access-for-github-enterprise-importer#creating-a-personal-access-token-for-github-enterprise-importer", "error")
+            sys.exit(1)
         else:
-            if args.ghes_api_url:
-                log_and_print(f"GH_SOURCE_PAT will be used for GHES authentication at {args.ghes_api_url}", "success")
+            log_and_print("GH_PAT environment variable is set and will be used to authenticate to GitHub.", "success")
+            target_token = os.environ.get("GH_PAT")
+            
+            # Ensure GH_SOURCE_PAT is also set
+            if not os.environ.get("GH_SOURCE_PAT"):
+                # For GitHub.com -> GitHub.com migrations, GH_PAT can be used for both
+                if not args.ghes_api_url:
+                    os.environ["GH_SOURCE_PAT"] = os.environ.get("GH_PAT")
+                    source_token = os.environ.get("GH_PAT")
+                    log_and_print("GH_SOURCE_PAT not found. Using GH_PAT value for source authentication.", "info")
+                else:
+                    log_and_print("ERROR: When migrating from GHES, GH_SOURCE_PAT must be set to a valid GitHub Enterprise Server PAT.", "error")
+                    sys.exit(1)
             else:
-                log_and_print("GH_SOURCE_PAT environment variable is set and will be used for source authentication.", "success")
+                source_token = os.environ.get("GH_SOURCE_PAT")
+                if args.ghes_api_url:
+                    log_and_print(f"GH_SOURCE_PAT will be used for GHES authentication at {args.ghes_api_url}", "success")
+                else:
+                    log_and_print("GH_SOURCE_PAT environment variable is set and will be used for source authentication.", "success")
     
     # Create output directory if it doesn't exist
     output_folder = Path(args.output_folder).resolve()  # Get absolute path
@@ -361,8 +397,6 @@ def main():
     # Always set up the octoshift log directory to be the output folder
     # This ensures logs always go to the expected location
     octoshift_log_dir = str(output_folder)
-    
-    # Set environment variables for octoshift logging
     os.environ["GEI_LOG_DIR"] = octoshift_log_dir
     os.environ["OCTOSHIFT_LOG_DIR"] = octoshift_log_dir
     
@@ -372,13 +406,12 @@ def main():
         os.environ["GEI_LOG_LEVEL"] = "debug"
         os.environ["OCTOSHIFT_LOG"] = "1"
         os.environ["OCTOSHIFT_LOG_VERBOSE"] = "1"
-        
         log_and_print(f"Enabled detailed octoshift logs in directory: {octoshift_log_dir}", "info")
     
     # Set up logging for our script (separate from octoshift logs)
     log_file = output_folder / f"GEI_migration_{CURRENT_DATETIME}.log"
     logging.basicConfig(
-        filename=log_file, 
+        filename=log_file,
         level=logging.INFO, 
         format='%(asctime)s - %(levelname)s - %(message)s'
     )
@@ -402,10 +435,10 @@ def main():
         # Determine visibility based on settings
         visibility = args.visibility if args.visibility != "auto" else None
         
-        # Start the migration
+        # Start the migration with token
         migration_id = run_gei_migration(
-            source_repo, 
-            target_repo, 
+            source_repo,
+            target_repo,
             visibility=visibility,
             queue_only=not args.no_queue,
             force=args.force,
@@ -416,9 +449,10 @@ def main():
             aws_access_key=args.aws_access_key,
             aws_secret_key=args.aws_secret_key,
             aws_session_token=args.aws_session_token,
-            aws_region=args.aws_region
+            aws_region=args.aws_region,
+            source_token=source_token,
+            target_token=target_token
         )
-        
         if migration_id:
             repo_migrations[source_repo] = migration_id
             log_and_print(f"Successfully queued migration for {source_repo} -> {target_repo} (ID: {migration_id})", "success")
