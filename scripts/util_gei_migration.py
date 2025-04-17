@@ -143,7 +143,7 @@ def check_and_delete_target_repo(target_repo):
         log_and_print(f"Error checking/deleting target repository {target_repo}: {str(e)}", "error")
         return False
 
-def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=True, force=False, lock_source_repo=False, ghes_api_url=None, skip_ssl_verification=False):
+def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=True, force=False, lock_source_repo=False, ghes_api_url=None, skip_ssl_verification=False, aws_bucket_name=None, aws_access_key=None, aws_secret_key=None, aws_session_token=None, aws_region=None):
     """Run GitHub Enterprise Importer migration from source to target repository.
     
     Args:
@@ -155,6 +155,11 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
         lock_source_repo: If True, lock the source repository during migration
         ghes_api_url: GitHub Enterprise Server API URL if using GHES as source
         skip_ssl_verification: Skip SSL verification for GHES with self-signed certificates
+        aws_bucket_name: If using AWS, the name of the S3 bucket to upload data archives
+        aws_access_key: If uploading to S3, the AWS access key
+        aws_secret_key: If uploading to S3, the AWS secret key
+        aws_session_token: If using AWS, the AWS session token
+        aws_region: If using AWS, the AWS region
         
     Returns:
         Migration ID if successful, None if failed
@@ -205,6 +210,24 @@ def run_gei_migration(source_repo, target_repo, visibility="auto", queue_only=Tr
         if lock_source_repo:
             cmd.append("--lock-source-repo")
             log_and_print("Locking source repository during migration for data consistency", "info")
+        
+        # Add AWS blob storage parameters if provided
+        if aws_bucket_name:
+            cmd.extend(["--aws-bucket-name", aws_bucket_name])
+            log_and_print(f"Using AWS S3 bucket: {aws_bucket_name}", "info")
+            
+        if aws_access_key:
+            cmd.extend(["--aws-access-key", aws_access_key])
+            
+        if aws_secret_key:
+            cmd.extend(["--aws-secret-key", aws_secret_key])
+            
+        if aws_session_token:
+            cmd.extend(["--aws-session-token", aws_session_token])
+            
+        if aws_region:
+            cmd.extend(["--aws-region", aws_region])
+            log_and_print(f"Using AWS region: {aws_region}", "info")
         
         # Execute the GEI migration command
         log_and_print(f"Executing: {' '.join(cmd)}", "info")
@@ -294,11 +317,18 @@ def main():
     parser.add_argument("-o", "--output_folder", type=str, default="./output", help="Path to the folder where migration logs will be saved (default: './output')")
     parser.add_argument("-v", "--visibility", type=str, choices=["public", "private", "internal", "auto"], default="auto", help="Default visibility for target repositories (default: auto = use visibility mapping)")
     parser.add_argument("--no-queue", action="store_true", help="Execute migrations immediately instead of queuing them")
-    parser.add_argument("--enable-octoshift-logs", action="store_true", help="Enable detailed octoshift logs for debugging")
     parser.add_argument("--ghes_api_url", type=str, help="GitHub Enterprise Server API URL (e.g., https://github.example.com/api/v3) for GHES migrations")
     parser.add_argument("--skip-ssl-verification", action="store_true", help="Skip SSL verification for GHES with self-signed certificates")
     parser.add_argument("--force", action="store_true", help="Force migration even if target repository already exists (will delete existing target repository)")
     parser.add_argument("--lock-source-repo", action="store_true", help="Lock source repository during migration (prevents writes to the source repository)")
+    parser.add_argument("--enable-octoshift-logs", action="store_true", help="Enable detailed octoshift logs for debugging")
+    # Add AWS blob storage options
+    parser.add_argument("--aws_bucket_name", type=str, help="If using AWS, the name of the S3 bucket to upload the data archives to")
+    parser.add_argument("--aws_access_key", type=str, help="If uploading to S3, the AWS access key. If not provided, it will be read from AWS_ACCESS_KEY_ID environment variable")
+    parser.add_argument("--aws_secret_key", type=str, help="If uploading to S3, the AWS secret key. If not provided, it will be read from AWS_SECRET_ACCESS_KEY environment variable")
+    parser.add_argument("--aws_session_token", type=str, help="If using AWS, the AWS session token. If not provided, it will be read from AWS_SESSION_TOKEN environment variable")
+    parser.add_argument("--aws_region", type=str, help="If using AWS, the AWS region. If not provided, it will be read from AWS_REGION environment variable")
+    
     args = parser.parse_args()
     
     # Check if GH_PAT environment variable is set
@@ -381,7 +411,12 @@ def main():
             force=args.force,
             lock_source_repo=args.lock_source_repo,
             ghes_api_url=args.ghes_api_url,
-            skip_ssl_verification=args.skip_ssl_verification
+            skip_ssl_verification=args.skip_ssl_verification,
+            aws_bucket_name=args.aws_bucket_name,
+            aws_access_key=args.aws_access_key,
+            aws_secret_key=args.aws_secret_key,
+            aws_session_token=args.aws_session_token,
+            aws_region=args.aws_region
         )
         
         if migration_id:
