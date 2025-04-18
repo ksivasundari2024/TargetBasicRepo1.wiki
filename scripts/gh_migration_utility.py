@@ -54,6 +54,21 @@ def load_repositories_from_file(repo_file_path):
         log_and_print(f"...Error reading the file {repo_file_path}: {e}","error")
     return repos
 
+def load_collaborator_mappings(collab_file_path):
+    """Load collaborator mappings from a file with format 'source_username::target_username'."""
+    mappings = {}
+    try:
+        log_and_print(f"...Loading collaborator mappings from {collab_file_path}...")
+        with open(collab_file_path, "r", encoding='utf-8-sig') as file:
+            for line in file:
+                if line.strip():  # Skip empty lines
+                    source_user, target_user = line.strip().split(INPUT_FILE_DELIMITER)
+                    mappings[source_user] = target_user
+        log_and_print(f"...Loaded {len(mappings)} collaborator mappings from {collab_file_path}")
+    except Exception as e:
+        log_and_print(f"...Error reading collaborator mapping file {collab_file_path}: {e}", "error")
+    return mappings
+
 def create_or_update_repo(gh_target, org_repo_name, visibility="private"):
     try:
         log_and_print(f"...Creating Target Repository '{org_repo_name}' ...")
@@ -151,11 +166,14 @@ def push_branches_and_tags(local_repo_path, push_url, token, force_push=False):
         log_and_print(f"...Unexpected error: {e}...","error")
         return 'failed'
 
-def write_migration_summary(migration_summary_file_path,source_github_repo_name, target_github_repo_name, repo_migrated_status,adding_team='no-action',remove_user_status='no-action',dbranch_status='no-action',topic_status='no-action'):
+def write_migration_summary(migration_summary_file_path, source_github_repo_name, target_github_repo_name, 
+                           repo_migrated_status, adding_team='no-action', remove_user_status='no-action', 
+                           dbranch_status='no-action', topic_status='no-action', collab_status='no-action'):
     file_exists = os.path.isfile(migration_summary_file_path)
 
     with open(migration_summary_file_path, mode='a', newline='') as csv_file:
-        fieldnames = ['source_github_repo_name', 'target_github_repo_name', 'repo_migrated_status','adding_team','remove_user_status','dbranch_status','topic_status']
+        fieldnames = ['source_github_repo_name', 'target_github_repo_name', 'repo_migrated_status',
+                     'adding_team', 'remove_user_status', 'dbranch_status', 'topic_status', 'collab_status']
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
 
         if not file_exists:
@@ -167,8 +185,9 @@ def write_migration_summary(migration_summary_file_path,source_github_repo_name,
             'repo_migrated_status': repo_migrated_status,
             'adding_team': adding_team,
             'remove_user_status': remove_user_status,
-            'dbranch_status':dbranch_status,
-            'topic_status': topic_status
+            'dbranch_status': dbranch_status,
+            'topic_status': topic_status,
+            'collab_status': collab_status
         })
 
 ### Clean up local cloned directory 
@@ -410,6 +429,88 @@ def get_default_branch(gh_source,full_source_repo_name):
     default_branch = source_repo_obj.default_branch
     return default_branch
 
+def get_source_repo_collaborators(gh_source, repo_name):
+    """Get all collaborators and their permissions from the source repository."""
+    log_and_print(f"...Getting collaborators from repo - {repo_name}")
+    try:
+        repo = gh_source.get_repo(repo_name)
+        # Get collaborators with permissions
+        collaborators = []
+        for collab in repo.get_collaborators():
+            # Get the collaborator's permission on this repository
+            collab_permission = collab.permissions
+            print(f"...Collaborator: {collab.login} - Permissions: {collab_permission}")
+            permission = "pull"
+            if collab.permissions.admin:
+                permission = "admin"
+            elif collab.permissions.maintain:
+                permission = "maintain"
+            elif collab.permissions.push:
+                permission = "push"
+            
+            collaborators.append((collab.login, permission))
+            log_and_print(f"...Found collaborator: {collab.login} with permission: {permission}")
+        
+        log_and_print(f"...Found {len(collaborators)} collaborators at {repo_name}")
+        return collaborators
+    except GithubException as e:
+        log_and_print(f"...Error fetching collaborators for {repo_name}: {e}", "error")
+        return []  # Return an empty list in case of error
+
+def migrate_collaborators(gh_source, gh_target, source_repo_name, target_repo_name, collaborator_mappings):
+    """Migrate collaborators from source repository to target repository using mapping."""
+    log_and_print(f"...Starting collaborator migration from '{source_repo_name}' to '{target_repo_name}'...")
+    
+    # Get source repo collaborators with permissions
+    source_collaborators = get_source_repo_collaborators(gh_source, source_repo_name)
+    
+    if not source_collaborators:
+        log_and_print(f"...No collaborators found in source repository {source_repo_name}")
+        return "no-action"
+    
+    # Get target repo
+    try:
+        target_repo = gh_target.get_repo(target_repo_name)
+    except GithubException as e:
+        log_and_print(f"...Error accessing target repository {target_repo_name}: {e}", "error")
+        return "failed"
+    
+    # Track the status of collaborator addition
+    status_counts = {"success": 0, "failed": 0, "skipped": 0}
+    
+    # Add mapped collaborators to target repo
+    for source_user, permission in source_collaborators:
+        # Check if the source user has a mapping
+        if source_user in collaborator_mappings:
+            target_user = collaborator_mappings[source_user]
+            log_and_print(f"...Mapping collaborator {source_user} to {target_user} with permission {permission}")
+            
+            try:
+                # Add the collaborator with the appropriate permission
+                target_repo.add_to_collaborators(target_user, permission=permission)
+                log_and_print(f"...Successfully added {target_user} with {permission} permission", "success")
+                status_counts["success"] += 1
+            except Exception as e:
+                log_and_print(f"...Error adding collaborator {target_user}: {e}", "error")
+                status_counts["failed"] += 1
+        else:
+            log_and_print(f"...No mapping found for source user {source_user}, skipping", "info")
+            status_counts["skipped"] += 1
+    
+    # Log summary
+    log_and_print(f"...Collaborator migration completed: {status_counts['success']} added, "
+                 f"{status_counts['failed']} failed, {status_counts['skipped']} skipped")
+    
+    # Return status for migration summary
+    if status_counts["success"] > 0:
+        if status_counts["failed"] > 0:
+            return "partial"
+        return "success"
+    elif status_counts["failed"] > 0:
+        return "failed"
+    else:
+        return "no-action"
+
 ###  write to log file & same time print in console 
 def log_and_print(message, log_level='info'):
     RED = '\033[31m'
@@ -463,6 +564,7 @@ def main():
     parser.add_argument('-sc', '--source_cert_path', type=str, help="Path/location with filename of the Source GHES Certificate  ")
     parser.add_argument('-tc', '--target_cert_path', type=str, help="Path/location with filename of the Target GHEC Certificate ")
     parser.add_argument('-f', '--force', action='store_true', help="Force push to target repository, overwriting any existing content")
+    parser.add_argument('-m', '--collab_map', type=str, help="Path to collaborator mapping file with format 'source_username::target_username'")
     args = parser.parse_args()
     ### Get the migration input filename from the argument
     INPUT_FILE_PATH = args.repo_file
@@ -521,6 +623,11 @@ def main():
         log_and_print(f"*** No repositories found in the input file {INPUT_FILE_PATH}.","error")
         return
 
+    # Load collaborator mappings if file is provided
+    collaborator_mappings = {}
+    if args.collab_map and os.path.exists(args.collab_map):
+        collaborator_mappings = load_collaborator_mappings(args.collab_map)
+    
     count = 1
     for source_org_repo_name, target_org_repo_name  in repo_mappings:
         print_migration_header(source_org_repo_name, phase="...Starting migration...",counter=count)
@@ -632,8 +739,15 @@ def main():
         migrate_repository_descriptions(source_org_repo_name,target_org_repo_name,gh_source,gh_target)
 
         ###-----------------------------------------------
+        ### Migrate collaborators if mapping file was provided
+        collab_status = 'no-action'
+        if collaborator_mappings:
+            collab_status = migrate_collaborators(gh_source, gh_target, source_org_repo_name, target_org_repo_name, collaborator_mappings)
+            log_and_print(f"...Collaborator migration status: {collab_status}")
+
+        ###-----------------------------------------------
         ### Writing the status of above migrations to summary report for review 
-        write_migration_summary(migration_summary_file_path,source_org_repo_name, target_org_repo_name, mig_status,add_team_status,remove_user_status,dbranch_status,topic_status)
+        write_migration_summary(migration_summary_file_path,source_org_repo_name, target_org_repo_name, mig_status,add_team_status,remove_user_status,dbranch_status,topic_status,collab_status)
         
         log_and_print(f"... END ({count})...Migration completed for source repo '{source_org_repo_name}' to Target repo '{target_org_repo_name}' ...")
         count+= 1
