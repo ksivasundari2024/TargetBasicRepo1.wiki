@@ -371,33 +371,43 @@ def create_pull_request(gh_client, repo_full_name, base_branch, new_branch, pr_t
         return None
 
 def cleanup_local_directory(directory_path):
-    """Clean up local cloned directory."""
+    """Clean up local cloned directory with retries and delay."""
     if os.path.exists(directory_path):
         log_and_print(f"...Cleaning up local repository directory: {directory_path}")
-        try:
-            for root, dirs, files in os.walk(directory_path, topdown=False):
-                for name in files:
-                    file_path = os.path.join(root, name)
-                    try:
-                        os.chmod(file_path, stat.S_IWRITE)  # Make file writable
-                        os.remove(file_path)
-                    except Exception as e:
-                        log_and_print(f"...Error while cleanup: removing file {name}: {e}", "error")
+        retries = 3  # Number of retries
+        delay = 5  # Delay in seconds between retries
 
-                for name in dirs:
-                    dir_path = os.path.join(root, name)
-                    try:
-                        os.rmdir(dir_path)
-                    except Exception as e:
-                        log_and_print(f"...Error while cleanup: removing directory {name}: {e}", "error")
+        time.sleep(delay)  # Wait before starting cleanup
 
-            os.rmdir(directory_path)
-            log_and_print(f"...Cleanup completed successfully")
-        except Exception as e:
-            log_and_print(f"...Error while cleanup: {e}", "error")
+        for attempt in range(retries):
+            try:
+                for root, dirs, files in os.walk(directory_path, topdown=False):
+                    for name in files:
+                        file_path = os.path.join(root, name)
+                        try:
+                            os.chmod(file_path, stat.S_IWRITE)  # Make file writable
+                            os.remove(file_path)
+                        except Exception as e:
+                            log_and_print(f"...Error while cleanup: removing file {name}: {e}", "error")
+
+                    for name in dirs:
+                        dir_path = os.path.join(root, name)
+                        try:
+                            os.rmdir(dir_path)
+                        except Exception as e:
+                            log_and_print(f"...Error while cleanup: removing directory {name}: {e}", "error")
+
+                os.rmdir(directory_path)
+                log_and_print(f"...Cleanup completed successfully")
+                return  # Exit if cleanup is successful
+            except Exception as e:
+                log_and_print(f"...Error while cleanup (attempt {attempt + 1}/{retries}): {e}", "error")
+                time.sleep(delay)  # Wait before retrying
+
+        log_and_print(f"...Failed to clean up directory after {retries} attempts", "error")
 
 def process_repository(repo_info, github_token, old_text, new_text, new_branch_prefix, 
-                     commit_message, pr_title, pr_body, summary_file_path, temp_dir, 
+                     commit_message, pr_title, pr_body, summary_file_path, repos_directory, 
                      file_extensions=None):
     """Process a single repository to replace text and create PR."""
     repo_url, specified_branch = repo_info
@@ -409,19 +419,21 @@ def process_repository(repo_info, github_token, old_text, new_text, new_branch_p
     
     # Create local directory name
     repo_name = repo_url.split('/')[-1].replace('.git', '')
-    local_repo_path = os.path.join(temp_dir, repo_name)
+    local_repo_path = os.path.join(repos_directory, repo_name)
     
     # Status tracking
     replaced_count = 0
     status = "failed"
     error_message = None
     pr_url = None
+    summary_written = False  # Flag to track if we've already written to summary
     
     try:
         # Step 1: Clone the repository
         if not clone_repository(repo_url, local_repo_path, github_token):
             error_message = "Failed to clone repository"
             write_operation_summary(summary_file_path, repo_full_name, "N/A", 0, None, status, error_message)
+            summary_written = True
             return
             
         # Step 2: Determine the base branch
@@ -434,6 +446,7 @@ def process_repository(repo_info, github_token, old_text, new_text, new_branch_p
         if not create_new_branch(local_repo_path, base_branch, new_branch):
             error_message = f"Failed to create branch from {base_branch}"
             write_operation_summary(summary_file_path, repo_full_name, new_branch, 0, None, status, error_message)
+            summary_written = True
             cleanup_local_directory(local_repo_path)
             return
             
@@ -444,6 +457,7 @@ def process_repository(repo_info, github_token, old_text, new_text, new_branch_p
             status = "no changes"
             error_message = f"No occurrences of '{old_text}' found"
             write_operation_summary(summary_file_path, repo_full_name, new_branch, 0, None, status, error_message)
+            summary_written = True
             cleanup_local_directory(local_repo_path)
             return
             
@@ -451,6 +465,7 @@ def process_repository(repo_info, github_token, old_text, new_text, new_branch_p
         if not commit_and_push_changes(local_repo_path, commit_message, new_branch, github_token, repo_url):
             error_message = "Failed to commit and push changes"
             write_operation_summary(summary_file_path, repo_full_name, new_branch, replaced_count, None, status, error_message)
+            summary_written = True
             cleanup_local_directory(local_repo_path)
             return
             
@@ -486,16 +501,17 @@ def process_repository(repo_info, github_token, old_text, new_text, new_branch_p
         # Clean up local directory
         cleanup_local_directory(local_repo_path)
         
-        # Record the operation in summary file
-        write_operation_summary(
-            summary_file_path, 
-            repo_full_name, 
-            new_branch, 
-            replaced_count, 
-            pr_url, 
-            status, 
-            error_message
-        )
+        # Record the operation in summary file only if not already written
+        if not summary_written:
+            write_operation_summary(
+                summary_file_path, 
+                repo_full_name, 
+                new_branch, 
+                replaced_count, 
+                pr_url, 
+                status, 
+                error_message
+            )
         
         log_and_print(f"...Completed processing for {repo_full_name} with status: {status}")
         return status, pr_url
@@ -517,6 +533,34 @@ def main():
     
     args = parser.parse_args()
     
+    # Create output directory if it doesn't exist
+    output_folder = args.output_dir
+    if not os.path.exists(output_folder):
+        os.makedirs(output_folder)
+
+
+    # Extract base filename from repos file for naming logs
+    base_filename = os.path.splitext(os.path.basename(args.repos_file))[0]
+    
+    # Generate output filenames based on current time
+    current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
+    log_file_path = os.path.join(output_folder, f"TEXT_REPLACE_LOG_{base_filename}_{current_datetime}.log")
+    summary_file_path = os.path.join(output_folder, f"TEXT_REPLACE_SUMMARY_{base_filename}_{current_datetime}.csv")
+    
+    # Ensure log directory exists
+    log_directory = os.path.dirname(log_file_path)
+    if not os.path.exists(log_directory):
+        os.makedirs(log_directory)
+    
+    ### Set up the logger
+    logging.basicConfig(filename=f"{log_file_path}",level=logging.INFO,format='%(asctime)s - %(levelname)s - %(message)s')
+
+    # Create repos directory in output folder if it doesn't exist
+    output_repos_directory = os.path.join(output_folder, "repos")
+    if not os.path.exists(output_repos_directory):
+        os.makedirs(output_repos_directory)
+    log_and_print(f"...Using directory: {output_repos_directory} for cloned repositories", "info")
+
     # Update global URLs if specified in arguments
     global GITHUB_BASE_URL, GITHUB_API_URL
     
@@ -528,30 +572,16 @@ def main():
     token = args.token
     if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', token) and token in os.environ:
         token = os.environ.get(token)
-        log_and_print(f"Using token from environment variable {args.token}")
+        log_and_print(f"...Using token from environment variable {args.token}")
+    else:
+        token = os.getenv(args.token)
+        if not token:
+            raise ValueError(f"...Environment variable '{args.token}' not set or empty")
     
-    token = os.getenv(args.token)
-    if not token:
-        raise ValueError(f"Environment variable '{args.token}' not set or empty")
+    log_and_print(f"...Using GitHub URL: {GITHUB_BASE_URL}")
+    log_and_print(f"...Using GitHub API URL: {GITHUB_API_URL}")
+
     
-    log_and_print(f"Using GitHub URL: {GITHUB_BASE_URL}")
-    log_and_print(f"Using GitHub API URL: {GITHUB_API_URL}")
-    
-    # Create output directory if it doesn't exist
-    if not os.path.exists(args.output_dir):
-        os.makedirs(args.output_dir)
-    
-    # Generate output filenames based on current time
-    current_datetime = datetime.datetime.now().strftime('%d%b%Y_%H%M')
-    log_file_path = os.path.join(args.output_dir, f"TEXT_REPLACE_LOG_{current_datetime}.log")
-    summary_file_path = os.path.join(args.output_dir, f"TEXT_REPLACE_SUMMARY_{current_datetime}.csv")
-    
-    # Set up logging
-    logging.basicConfig(
-        filename=log_file_path,
-        level=logging.INFO,
-        format='%(asctime)s - %(levelname)s - %(message)s'
-    )
     # Set default branch prefix if not provided
     if args.branch_prefix is None:
         branch_prefix = "text-replace-"
@@ -571,12 +601,9 @@ def main():
     # Load repositories from file
     repos = load_repositories_from_file(args.repos_file)
     if not repos:
-        log_and_print("No repositories found in the input file.", "error")
+        log_and_print("...No repositories found in the input file.", "error")
         return
     
-    # Create temporary directory for cloning repositories
-    temp_dir = tempfile.mkdtemp()
-    log_and_print(f"Using temporary directory: {temp_dir}")
     
     # Process each repository
     success_count = 0
@@ -597,7 +624,7 @@ def main():
             pr_title,
             pr_body,
             summary_file_path,
-            temp_dir,
+            output_repos_directory,
             args.file_extensions
         )
         
@@ -608,9 +635,9 @@ def main():
         else:
             failure_count += 1
     
-    # Clean up temp directory
+    # Clean up local repo directory
     try:
-        shutil.rmtree(temp_dir)
+        cleanup_local_directory(output_repos_directory)
     except Exception as e:
         log_and_print(f"Error cleaning up temporary directory: {e}", "error")
     
