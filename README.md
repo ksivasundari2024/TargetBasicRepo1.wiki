@@ -19,6 +19,7 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
    - [Variables and Secrets Migration](#variables-and-secrets-migration)
    - [Wiki Migration](#wiki-migration)
    - [GitHub Enterprise Importer](#github-enterprise-importer)
+   - [Text Replace Utility](#text-replace-utility)
 5. [Environment Variables](#environment-variables)
 6. [Notes](#notes)
    - [Security Best Practices](#security-best-practices)
@@ -182,6 +183,89 @@ A collection of Python utilities for managing GitHub repositories, teams, and pe
     - Better authentication management and validation
     - Enhanced error detection and feedback
 
+22. **Text Replace Utility** (`gh_text_replace_utility.py`)
+    - Read repository information (with optional base branch) from a file
+    - Clone repositories locally
+    - Create a new branch from default or specified branch
+    - Replace specific text/URL with new text
+    - Commit changes to the newly created branch
+    - Create pull requests automatically
+    - Generate detailed summary of operations
+
+### Text Replace Utility
+
+```bash
+python scripts/gh_text_replace_utility.py \
+  --token YOUR_GITHUB_TOKEN \
+  --repos_file path/to/repos.txt \
+  --old_text "old-text-to-replace" \
+  --new_text "new-replacement-text" \
+  --branch_prefix "text-update-" \
+  --output_dir "./output" \
+  --file_extensions "js,html,css"
+```
+
+The Text Replace Utility allows you to find and replace specific text across multiple repositories, automatically creating branches and pull requests for the changes. This is particularly useful for:
+- Updating URLs (such as API endpoints or documentation links)
+- Fixing common code issues or deprecated methods
+- Standardizing naming conventions across repositories
+- Updating dependency references
+
+#### Command Line Arguments
+
+- `--token`: GitHub personal access token or environment variable name containing the token (required)
+- `--repos_file`: Path to file containing list of repositories (required)
+- `--old_text`: Text to be replaced (required)
+- `--new_text`: New text that will replace the old text (required)
+- `--branch_prefix`: Prefix for the new branch name (default: 'text-replace-')
+- `--commit_msg`: Custom commit message (default: auto-generated based on the text replacement)
+- `--pr_title`: Custom PR title (default: auto-generated based on the text replacement)
+- `--pr_body`: Custom PR description (default: auto-generated with text replacement details)
+- `--output_dir`: Directory for output files (default: './output')
+- `--file_extensions`: Comma-separated list of file extensions to process (default: all files)
+- `--github_url`: Base GitHub URL (default: 'https://github.com')
+- `--github_api_url`: GitHub API URL (default: 'https://api.github.com')
+
+#### Text Search Behavior
+
+- The utility performs literal string matching
+- Binary files are automatically skipped during processing
+- Search is performed on all text files unless specific extensions are provided
+
+#### Repositories File Format
+
+Simple format with repository URL and optional base branch:
+```
+https://github.com/username/repo1.git::main
+https://github.com/username/repo2.git
+```
+
+When the base branch is not specified, the default branch of the repository will be used.
+
+#### Usage Examples
+
+**Example 1: Update API Endpoint**
+```bash
+python scripts/gh_text_replace_utility.py \
+  --token $GH_TOKEN \
+  --repos_file frontend-repos.txt \
+  --old_text "api.legacy.example.com" \
+  --new_text "api.example.com/v2" \
+  --file_extensions "js,ts,html" \
+  --commit_msg "Update API endpoint to v2" \
+  --pr_title "API: Migrate to v2 endpoints"
+```
+
+**Example 2: Replace Text in Specific File Types**
+```bash
+python scripts/gh_text_replace_utility.py \
+  --token $GH_TOKEN \
+  --repos_file java-repos.txt \
+  --old_text "com.example.deprecated" \
+  --new_text "com.example.new" \
+  --file_extensions "java,xml"
+```
+
 ## Prerequisites
 
 1. Python 3.9 or later
@@ -328,6 +412,80 @@ The GitHub Enterprise Importer utility includes:
 - Repository locking controls with --lock-source-repo flag
 - Force option to handle existing target repositories
 - Better authentication management and validation
+
+### Text Replace Utility
+
+```bash
+python scripts/gh_text_replace_utility.py \
+  --token YOUR_GITHUB_TOKEN \
+  --repos_file path/to/repos.txt \
+  --old_text "old-text-to-replace" \
+  --new_text "new-replacement-text" \
+  --branch_prefix "text-update-" \
+  --output_dir "./output" \
+  --file_extensions "js,html,css"
+```
+
+The Text Replace Utility allows you to find and replace specific text across multiple repositories, automatically creating branches and pull requests for the changes. This is particularly useful for:
+- Updating URLs (such as API endpoints or documentation links)
+- Fixing common code issues or deprecated methods
+- Standardizing naming conventions across repositories
+- Updating dependency references
+
+#### Command Line Arguments
+
+- `--token`: GitHub personal access token or environment variable name containing the token (required)
+- `--repos_file`: Path to file containing list of repositories (required)
+- `--old_text`: Text to be replaced (required)
+- `--new_text`: New text that will replace the old text (required)
+- `--branch_prefix`: Prefix for the new branch name (default: 'text-replace-')
+- `--commit_msg`: Custom commit message (default: auto-generated based on the text replacement)
+- `--pr_title`: Custom PR title (default: auto-generated based on the text replacement)
+- `--pr_body`: Custom PR description (default: auto-generated with text replacement details)
+- `--output_dir`: Directory for output files (default: './output')
+- `--file_extensions`: Comma-separated list of file extensions to process (default: all files)
+- `--github_url`: Base GitHub URL (default: 'https://github.com')
+- `--github_api_url`: GitHub API URL (default: 'https://api.github.com')
+
+#### Text Search Behavior
+
+- The utility performs literal string matching
+- Binary files are automatically skipped during processing
+- Search is performed on all text files unless specific extensions are provided
+
+#### Repositories File Format
+
+Simple format with repository URL and optional base branch:
+```
+https://github.com/username/repo1.git::main
+https://github.com/username/repo2.git
+```
+
+When the base branch is not specified, the default branch of the repository will be used.
+
+#### Usage Examples
+
+**Example 1: Update API Endpoint**
+```bash
+python scripts/gh_text_replace_utility.py \
+  --token $GH_TOKEN \
+  --repos_file frontend-repos.txt \
+  --old_text "api.legacy.example.com" \
+  --new_text "api.example.com/v2" \
+  --file_extensions "js,ts,html" \
+  --commit_msg "Update API endpoint to v2" \
+  --pr_title "API: Migrate to v2 endpoints"
+```
+
+**Example 2: Replace Text in Specific File Types**
+```bash
+python scripts/gh_text_replace_utility.py \
+  --token $GH_TOKEN \
+  --repos_file java-repos.txt \
+  --old_text "com.example.deprecated" \
+  --new_text "com.example.new" \
+  --file_extensions "java,xml"
+```
 
 ## Environment Variables
 
